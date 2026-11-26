@@ -115,6 +115,9 @@ pub(super) fn check_bare_enum_access(
                     check_bare_enum_access(&inline.segments, enum_keys)?;
                 }
             }
+            Segment::Assert { message, .. } | Segment::Panic(message) => {
+                check_bare_enum_access(message, enum_keys)?;
+            }
             _ => {}
         }
     }
@@ -194,6 +197,12 @@ pub(super) fn check_static_enum_in_conditions(
                 if let Some(ref inline) = inc.inline_compiled {
                     check_static_enum_in_conditions(&inline.segments, type_aliases)?;
                 }
+            }
+            compiled::Segment::Assert {
+                condition, message, ..
+            } => {
+                check_static_enum_in_condition(condition, type_aliases)?;
+                check_static_enum_in_conditions(message, type_aliases)?;
             }
             _ => {}
         }
@@ -463,6 +472,12 @@ fn check_internal_key_in_segment(seg: &Segment) -> Result<(), TemplateError> {
         Segment::Panic(body) => {
             check_internal_key_access(body)?;
         }
+        Segment::Assert {
+            condition, message, ..
+        } => {
+            check_internal_key_in_condition(condition)?;
+            check_internal_key_access(message)?;
+        }
         Segment::Static(_) | Segment::Raw(_) | Segment::Comment(_) => {}
     }
     Ok(())
@@ -520,7 +535,12 @@ fn check_internal_key_in_operand(op: &compiled::ConditionOperand) -> Result<(), 
         compiled::ConditionOperand::Literal(_)
         | compiled::ConditionOperand::Idx(_)
         | compiled::ConditionOperand::InterpolatedStr(_) => Ok(()),
-        compiled::ConditionOperand::Filtered { base, .. } => check_internal_key_in_operand(base),
+        compiled::ConditionOperand::Filtered { base, .. }
+        | compiled::ConditionOperand::Neg(base) => check_internal_key_in_operand(base),
+        compiled::ConditionOperand::BinOp { left, right, .. } => {
+            check_internal_key_in_operand(left)?;
+            check_internal_key_in_operand(right)
+        }
     }
 }
 

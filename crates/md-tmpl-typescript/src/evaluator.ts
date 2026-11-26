@@ -7,6 +7,8 @@ import {
   type Value,
   ENUM_TAG_KEY,
   ENUM_VARIANTS_KEY,
+  bool,
+  float,
   str,
   int,
   isTruthy,
@@ -23,7 +25,18 @@ import {
   parseFilter,
   quarantineUntrustedString,
 } from "./filters.js";
-import { type VarDecl, type VarType } from "./frontmatter.js";
+import {
+  applyCheckedValueArith,
+  applyCheckedValueNeg,
+  parenGroupIsArith,
+} from "./condition_arith.js";
+import {
+  floatRangeContains,
+  intRangeContains,
+  type VarDecl,
+  type VarType,
+  varTypeToString,
+} from "./frontmatter/types.js";
 import {
   TokKind,
   type Token,
@@ -164,7 +177,7 @@ const NUM_LITERAL_RE = /^-?[0-9]+(?:\.[0-9]+)?$/;
  */
 function numericLiteralToValue(token: string): Value {
   const num = Number(token);
-  return Number.isInteger(num) ? int(num) : { type: TYPE_FLOAT, value: num };
+  return Number.isInteger(num) ? int(num) : float(num);
 }
 
 /** Resolve a single expression (path, function call, or literal). */
@@ -184,8 +197,8 @@ function resolveExpr(expr: string, scope: Scope): Value {
 
   // Bare bool literal — usable in every expression position (option B), so
   // `{{ true }}` / `{{ false }}` render like a bool variable would.
-  if (expr === LIT_TRUE) return { type: TYPE_BOOL, value: true };
-  if (expr === LIT_FALSE) return { type: TYPE_BOOL, value: false };
+  if (expr === LIT_TRUE) return bool(true);
+  if (expr === LIT_FALSE) return bool(false);
 
   // Bare numeric literal (int or float). The strict shape check keeps
   // variable names and malformed tokens out of the literal path, letting
@@ -252,15 +265,15 @@ function resolveExpr(expr: string, scope: Scope): Value {
         const val = scope.resolvePath(arg);
         if (scope.isOptionParam(arg)) {
           if (val.type === TYPE_NONE) {
-            return { type: TYPE_BOOL, value: false };
+            return bool(false);
           }
-          return { type: TYPE_BOOL, value: true };
+          return bool(true);
         } else {
           let hasVal = true;
           if (val.type === TYPE_NONE) hasVal = false;
           else if (val.type === TYPE_STR) hasVal = val.value.length > 0;
           else if (val.type === TYPE_LIST) hasVal = val.items.length > 0;
-          return { type: TYPE_BOOL, value: hasVal };
+          return bool(hasVal);
         }
       }
       case FN_UNSAFE_TRUST: {
@@ -354,9 +367,6 @@ export function evaluateCondition(condition: string, scope: Scope): boolean {
   return result;
 }
 
-// Compile-time condition syntax validation — extracted to its own module.
-export { validateConditionSyntax } from "./condition_validate.js";
-
 // ---------------------------------------------------------------------------
 // Recursive descent parser/evaluator (evaluates in-place)
 // ---------------------------------------------------------------------------
@@ -439,8 +449,8 @@ function parseAtom(ctx: ParseCtx): boolean {
     throw new TemplateSyntaxError("unexpected end of condition expression");
   }
 
-  // Grouped expression
-  if (t.kind === TokKind.LParen) {
+  // Grouped boolean expression (not an arithmetic LHS like `(a + b) > 0`)
+  if (t.kind === TokKind.LParen && !parenGroupIsArith(ctx.tokens, ctx.pos)) {
     advance(ctx); // consume (
     if (peek(ctx)?.kind === TokKind.RParen) {
       throw new TemplateSyntaxError(
@@ -463,28 +473,77 @@ function parseAtom(ctx: ParseCtx): boolean {
     return parseMatchCondition(ctx);
   }
 
-  // Otherwise: operand, possibly followed by a comparison operator
-  const operand = parseOperand(ctx);
+  // Otherwise: arithmetic/scalar operand, possibly followed by a comparison operator
+  const left = parseArithAdd(ctx);
 
   const next = peek(ctx);
   if (next && isComparisonOp(next.kind)) {
     const op = advance(ctx); // consume comparison operator
-
-    const rightOperand = parseOperand(ctx);
-    const left = evaluateOperandValue(operand, ctx.scope);
-    const right = evaluateOperandValue(rightOperand, ctx.scope);
+    const right = parseArithAdd(ctx);
     return evaluateComparison(left, right, op.kind);
   }
 
   // Truthy evaluation
-  const val = evaluateOperandValue(operand, ctx.scope);
-  if (val.type === TYPE_NONE) {
+  if (left.type === TYPE_NONE) {
     throw new TemplateError(
       "cannot evaluate truthiness of option — use has(x) to check presence",
       "type_mismatch",
     );
   }
-  return isTruthy(val);
+  return isTruthy(left);
+}
+
+function parseArithAdd(ctx: ParseCtx): Value {
+  let acc = parseArithMul(ctx);
+  for (;;) {
+    const k = peek(ctx)?.kind;
+    if (k === TokKind.Plus || k === TokKind.Minus) {
+      advance(ctx);
+      acc = applyCheckedValueArith(k, acc, parseArithMul(ctx));
+    } else {
+      break;
+    }
+  }
+  return acc;
+}
+
+function parseArithMul(ctx: ParseCtx): Value {
+  let acc = parseArithUnary(ctx);
+  for (;;) {
+    const k = peek(ctx)?.kind;
+    if (k === TokKind.Star || k === TokKind.Slash || k === TokKind.Percent) {
+      advance(ctx);
+      acc = applyCheckedValueArith(k, acc, parseArithUnary(ctx));
+    } else {
+      break;
+    }
+  }
+  return acc;
+}
+
+function parseArithUnary(ctx: ParseCtx): Value {
+  const t = peek(ctx);
+  if (t?.kind === TokKind.Minus) {
+    advance(ctx);
+    return applyCheckedValueNeg(parseArithUnary(ctx));
+  }
+  if (t?.kind === TokKind.LParen) {
+    advance(ctx);
+    if (peek(ctx)?.kind === TokKind.RParen) {
+      throw new TemplateSyntaxError(
+        "empty parentheses '()' in condition expression",
+      );
+    }
+    const inner = parseArithAdd(ctx);
+    if (peek(ctx)?.kind !== TokKind.RParen) {
+      throw new TemplateSyntaxError(
+        "unclosed parenthesis ')' expected in condition",
+      );
+    }
+    advance(ctx);
+    return inner;
+  }
+  return evaluateOperandValue(parseOperand(ctx), ctx.scope);
 }
 
 /** Parse 'match EXPR case VARIANT [| VARIANT]*' as boolean condition */
@@ -504,10 +563,13 @@ function parseMatchCondition(ctx: ParseCtx): boolean {
   }
   advance(ctx); // consume 'case'
 
-  // Parse variant name(s), separated by |
+  // Parse variant name(s) or integer enum labels, separated by |
   const variants: string[] = [];
   const firstVariant = peek(ctx);
-  if (firstVariant?.kind !== TokKind.Ident) {
+  if (
+    firstVariant?.kind !== TokKind.Ident &&
+    firstVariant?.kind !== TokKind.NumLit
+  ) {
     throw new TemplateSyntaxError("expected variant name after 'case'");
   }
   variants.push(advance(ctx).value);
@@ -515,7 +577,7 @@ function parseMatchCondition(ctx: ParseCtx): boolean {
   while (peek(ctx)?.kind === TokKind.Pipe) {
     advance(ctx); // consume |
     const nextVar = peek(ctx);
-    if (nextVar?.kind !== TokKind.Ident) {
+    if (nextVar?.kind !== TokKind.Ident && nextVar?.kind !== TokKind.NumLit) {
       throw new TemplateSyntaxError("expected variant name after '|'");
     }
     variants.push(advance(ctx).value);
@@ -559,7 +621,7 @@ function evaluateOperandValue(operand: OperandToken, scope: Scope): Value {
       return str(inner);
     }
     case TokKind.BoolLit:
-      return { type: TYPE_BOOL, value: operand.value === LIT_TRUE };
+      return bool(operand.value === LIT_TRUE);
     case TokKind.NumLit:
       return numericLiteralToValue(operand.value);
     case TokKind.Ident:
@@ -659,7 +721,7 @@ function skipAtom(ctx: ParseCtx): void {
   if (!t)
     throw new TemplateSyntaxError("unexpected end of condition expression");
 
-  if (t.kind === TokKind.LParen) {
+  if (t.kind === TokKind.LParen && !parenGroupIsArith(ctx.tokens, ctx.pos)) {
     advance(ctx);
     skipOrExpr(ctx);
     if (peek(ctx)?.kind !== TokKind.RParen) {
@@ -685,12 +747,47 @@ function skipAtom(ctx: ParseCtx): void {
     return;
   }
 
-  skipOperand(ctx); // operand
+  skipArithExpr(ctx); // left arithmetic operand
   const next = peek(ctx);
   if (next && isComparisonOp(next.kind)) {
     advance(ctx); // op
-    skipOperand(ctx); // right operand
+    skipArithExpr(ctx); // right arithmetic operand
   }
+}
+
+function skipArithExpr(ctx: ParseCtx): void {
+  skipArithUnary(ctx);
+  for (;;) {
+    const k = peek(ctx)?.kind;
+    if (
+      k === TokKind.Plus ||
+      k === TokKind.Minus ||
+      k === TokKind.Star ||
+      k === TokKind.Slash ||
+      k === TokKind.Percent
+    ) {
+      advance(ctx);
+      skipArithUnary(ctx);
+    } else {
+      break;
+    }
+  }
+}
+
+function skipArithUnary(ctx: ParseCtx): void {
+  const t = peek(ctx);
+  if (t?.kind === TokKind.Minus) {
+    advance(ctx);
+    skipArithUnary(ctx);
+    return;
+  }
+  if (t?.kind === TokKind.LParen) {
+    advance(ctx);
+    skipArithExpr(ctx);
+    if (peek(ctx)?.kind === TokKind.RParen) advance(ctx);
+    return;
+  }
+  skipOperand(ctx);
 }
 
 function skipOrExpr(ctx: ParseCtx): void {
@@ -910,12 +1007,44 @@ function checkIncludeValueType(
         );
       }
       break;
+    case "int_range":
+      if (value.type !== TYPE_INT || !intRangeContains(varType, value.value)) {
+        throw new TypeMismatchError(
+          `${path} (in include '${includeName}')`,
+          varTypeToString(varType),
+          value.type === TYPE_INT ? `int(${String(value.value)})` : value.type,
+        );
+      }
+      break;
+    case "int_enum":
+      if (value.type !== TYPE_INT || !varType.values.includes(value.value)) {
+        throw new TypeMismatchError(
+          `${path} (in include '${includeName}')`,
+          varTypeToString(varType),
+          value.type === TYPE_INT ? `int(${String(value.value)})` : value.type,
+        );
+      }
+      break;
     case TYPE_FLOAT:
       if (value.type !== TYPE_FLOAT && value.type !== TYPE_INT) {
         throw new TypeMismatchError(
           `${path} (in include '${includeName}')`,
           TYPE_FLOAT,
           value.type,
+        );
+      }
+      break;
+    case "float_range":
+      if (
+        (value.type !== TYPE_FLOAT && value.type !== TYPE_INT) ||
+        !floatRangeContains(varType, value.value)
+      ) {
+        throw new TypeMismatchError(
+          `${path} (in include '${includeName}')`,
+          varTypeToString(varType),
+          value.type === TYPE_FLOAT || value.type === TYPE_INT
+            ? `${value.type}(${String(value.value)})`
+            : value.type,
         );
       }
       break;

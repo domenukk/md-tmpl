@@ -22,6 +22,7 @@ import {
   KW_MATCH,
   KW_TMPL,
   KW_PANIC,
+  KW_ASSERT,
   KW_ELSE,
   KW_CASE,
   KW_ELIF,
@@ -36,6 +37,8 @@ import {
   TAG_TMPL_PREFIX,
   TAG_PANIC_PREFIX,
   TAG_PANIC_PAREN_PREFIX,
+  TAG_ASSERT_PREFIX,
+  TAG_ASSERT_PAREN_PREFIX,
   TAG_RAW_ASSIGN_PREFIX,
   TAG_ELIF_PREFIX,
   TAG_CASE_PREFIX,
@@ -51,8 +54,10 @@ import {
   NODE_INCLUDE,
   NODE_TMPL,
   NODE_PANIC,
+  NODE_ASSERT,
 } from "./consts.js";
 import { isValidPathPrefix } from "./frontmatter.js";
+import { validateConditionSyntax } from "./condition_validate.js";
 import {
   findBlockEnd,
   findRawClose,
@@ -60,13 +65,34 @@ import {
   rawCloseKeyword,
   validateFilters,
 } from "./parser_utils.js";
-import { parseBody, parseBlock, parseBlockWithClosing } from "./parser.js";
+export interface StatementParserCallbacks {
+  readonly parseBody: (
+    body: string,
+    skipPreprocess?: boolean,
+    startLineNo?: number,
+  ) => Node[];
+  readonly parseBlock: (
+    input: string,
+    start: number,
+    closingTags: string[],
+    lineMap?: LineMapSource,
+    openTag?: { keyword: string; tagStart?: number },
+  ) => [Node[], number];
+  readonly parseBlockWithClosing: (
+    input: string,
+    start: number,
+    closingTags: string[],
+    lineMap?: LineMapSource,
+    openTag?: { keyword: string; tagStart?: number },
+  ) => [Node[], number, string | undefined, string | undefined];
+}
 
 export function handleStatement(
   tag: string,
   input: string,
   afterTag: number,
   trimAfter: boolean,
+  callbacks: StatementParserCallbacks,
   lineMap?: LineMapSource,
   tagStart?: number,
 ): [Node[], number] {
@@ -80,17 +106,17 @@ export function handleStatement(
 
   // For loop
   if (tag.startsWith(TAG_FOR_PREFIX)) {
-    return handleFor(tag, input, bodyStart, lineMap, tagStart);
+    return handleFor(tag, input, bodyStart, callbacks, lineMap, tagStart);
   }
 
   // If/elif/else
   if (tag.startsWith(TAG_IF_PREFIX)) {
-    return handleIf(tag, input, bodyStart, lineMap, tagStart);
+    return handleIf(tag, input, bodyStart, callbacks, lineMap, tagStart);
   }
 
   // Match
   if (tag.startsWith(TAG_MATCH_PREFIX)) {
-    return handleMatch(tag, input, bodyStart, lineMap, tagStart);
+    return handleMatch(tag, input, bodyStart, callbacks, lineMap, tagStart);
   }
 
   // Raw block
@@ -105,7 +131,7 @@ export function handleStatement(
 
   // Inline template definition
   if (tag === KW_TMPL || tag.startsWith(TAG_TMPL_PREFIX)) {
-    return handleTmpl(tag, input, bodyStart, lineMap, tagStart);
+    return handleTmpl(tag, input, bodyStart, callbacks, lineMap, tagStart);
   }
 
   // Panic statement
@@ -114,7 +140,16 @@ export function handleStatement(
     tag.startsWith(TAG_PANIC_PREFIX) ||
     tag === KW_PANIC
   ) {
-    return handlePanic(tag, bodyStart, lineMap, tagStart);
+    return handlePanic(tag, bodyStart, callbacks, lineMap, tagStart);
+  }
+
+  // Assert statement
+  if (
+    tag.startsWith(TAG_ASSERT_PAREN_PREFIX) ||
+    tag.startsWith(TAG_ASSERT_PREFIX) ||
+    tag === KW_ASSERT
+  ) {
+    return handleAssert(tag, bodyStart, callbacks, lineMap, tagStart);
   }
 
   if (
@@ -143,6 +178,7 @@ function handleFor(
   tag: string,
   input: string,
   afterTag: number,
+  callbacks: StatementParserCallbacks,
   lineMap?: LineMapSource,
   tagStart?: number,
 ): [Node[], number] {
@@ -151,7 +187,7 @@ function handleFor(
     throw new TemplateSyntaxError(`invalid for loop: '${tag}'`);
   }
 
-  const [body, endPos, closingTag] = parseBlockWithClosing(
+  const [body, endPos, closingTag] = callbacks.parseBlockWithClosing(
     input,
     afterTag,
     [KW_END_FOR, KW_ELSE],
@@ -173,7 +209,7 @@ function handleFor(
   let finalPos = endPos;
 
   if (closingTag === KW_ELSE) {
-    const [elBody, elEndPos] = parseBlock(
+    const [elBody, elEndPos] = callbacks.parseBlock(
       input,
       endPos,
       [KW_END_FOR],
@@ -207,6 +243,7 @@ function handleIf(
   tag: string,
   input: string,
   afterTag: number,
+  callbacks: StatementParserCallbacks,
   lineMap?: LineMapSource,
   tagStart?: number,
 ): [Node[], number] {
@@ -218,13 +255,14 @@ function handleIf(
   let currentCondition = condition;
 
   for (;;) {
-    const [body, endPos, closingTag, closingContent] = parseBlockWithClosing(
-      input,
-      pos,
-      [KW_END_IF, KW_ELIF, KW_ELSE],
-      lineMap,
-      { keyword: KW_IF, tagStart },
-    );
+    const [body, endPos, closingTag, closingContent] =
+      callbacks.parseBlockWithClosing(
+        input,
+        pos,
+        [KW_END_IF, KW_ELIF, KW_ELSE],
+        lineMap,
+        { keyword: KW_IF, tagStart },
+      );
 
     if (
       !closingTag ||
@@ -248,7 +286,7 @@ function handleIf(
       pos = endPos;
     } else if (closingTag === KW_ELSE) {
       branches.push({ condition: currentCondition, body });
-      const [elBody, elEndPos, elClosingTag] = parseBlockWithClosing(
+      const [elBody, elEndPos, elClosingTag] = callbacks.parseBlockWithClosing(
         input,
         endPos,
         [KW_END_IF],
@@ -354,6 +392,7 @@ function handleMatch(
   tag: string,
   input: string,
   afterTag: number,
+  callbacks: StatementParserCallbacks,
   lineMap?: LineMapSource,
   tagStart?: number,
 ): [Node[], number] {
@@ -381,7 +420,7 @@ function handleMatch(
     }
 
     // Parse body, stopping at /match or else.
-    const [body, endPos, closingTag] = parseBlockWithClosing(
+    const [body, endPos, closingTag] = callbacks.parseBlockWithClosing(
       input,
       afterTag,
       [KW_END_MATCH, KW_ELSE],
@@ -403,13 +442,14 @@ function handleMatch(
     let elseArm: Node[] | undefined;
     let finalPos = endPos;
     if (closingTag === KW_ELSE) {
-      const [elseBody, elseEndPos, elClosingTag] = parseBlockWithClosing(
-        input,
-        endPos,
-        [KW_END_MATCH],
-        lineMap,
-        { keyword: KW_MATCH, tagStart },
-      );
+      const [elseBody, elseEndPos, elClosingTag] =
+        callbacks.parseBlockWithClosing(
+          input,
+          endPos,
+          [KW_END_MATCH],
+          lineMap,
+          { keyword: KW_MATCH, tagStart },
+        );
       if (elClosingTag !== KW_END_MATCH) {
         const loc = getLoc(tagStart, lineMap);
         throw new TemplateSyntaxError(
@@ -452,13 +492,14 @@ function handleMatch(
 
   // Parse case arms
   for (;;) {
-    const [body, endPos, closingTag, closingContent] = parseBlockWithClosing(
-      input,
-      pos,
-      [KW_END_MATCH, KW_CASE, KW_ELSE],
-      lineMap,
-      { keyword: KW_MATCH, tagStart },
-    );
+    const [body, endPos, closingTag, closingContent] =
+      callbacks.parseBlockWithClosing(
+        input,
+        pos,
+        [KW_END_MATCH, KW_CASE, KW_ELSE],
+        lineMap,
+        { keyword: KW_MATCH, tagStart },
+      );
 
     if (
       !closingTag ||
@@ -506,13 +547,14 @@ function handleMatch(
       if (lastArm !== undefined) {
         lastArm.body = body;
       }
-      const [elseBody, elseEndPos, elClosingTag] = parseBlockWithClosing(
-        input,
-        endPos,
-        [KW_END_MATCH],
-        lineMap,
-        { keyword: KW_MATCH, tagStart },
-      );
+      const [elseBody, elseEndPos, elClosingTag] =
+        callbacks.parseBlockWithClosing(
+          input,
+          endPos,
+          [KW_END_MATCH],
+          lineMap,
+          { keyword: KW_MATCH, tagStart },
+        );
       if (elClosingTag !== KW_END_MATCH) {
         const loc = getLoc(tagStart, lineMap);
         throw new TemplateSyntaxError(
@@ -779,11 +821,12 @@ function handleTmpl(
   tag: string,
   input: string,
   afterTag: number,
+  callbacks: StatementParserCallbacks,
   lineMap?: LineMapSource,
   tagStart?: number,
 ): [Node[], number] {
   const name = tag === KW_TMPL ? "" : tag.slice(TAG_TMPL_PREFIX.length).trim();
-  const [, endPos, closingTag] = parseBlockWithClosing(
+  const [, endPos, closingTag] = callbacks.parseBlockWithClosing(
     input,
     afterTag,
     [KW_END_TMPL],
@@ -830,6 +873,7 @@ function handleTmpl(
 function handlePanic(
   tag: string,
   afterTag: number,
+  callbacks: StatementParserCallbacks,
   _lineMap?: LineMapSource,
   _tagStart?: number,
 ): [Node[], number] {
@@ -852,6 +896,102 @@ function handlePanic(
   } else {
     bodySrc = `{{ ${arg} }}`;
   }
-  const body = parseBody(bodySrc);
+  const body = callbacks.parseBody(bodySrc);
   return [[{ kind: NODE_PANIC, body }], afterTag];
+}
+
+function handleAssert(
+  tag: string,
+  afterTag: number,
+  callbacks: StatementParserCallbacks,
+  lineMap?: LineMapSource,
+  tagStart?: number,
+): [Node[], number] {
+  if (tag.startsWith(TAG_ASSERT_PAREN_PREFIX)) {
+    throw new TemplateSyntaxError(
+      "invalid assert syntax: use '{% assert COND : \"message\" %}' instead of function-call syntax",
+    );
+  }
+  if (!tag.startsWith(TAG_ASSERT_PREFIX)) {
+    throw new TemplateSyntaxError(
+      "assert statement requires a condition and message: '{% assert COND : \"message\" %}'",
+    );
+  }
+  const rest = tag.slice(TAG_ASSERT_PREFIX.length).trim();
+  const colonIdx = findTopLevelColon(rest);
+  if (colonIdx === -1) {
+    throw new TemplateSyntaxError(
+      "assert statement requires ': \"message\"': '{% assert COND : \"message\" %}'",
+    );
+  }
+  const condition = rest.slice(0, colonIdx).trim();
+  const msgRaw = rest.slice(colonIdx + 1).trim();
+  if (condition.length === 0) {
+    throw new TemplateSyntaxError("assert condition must not be empty");
+  }
+  const innerRaw = stripExactQuotedLiteral(msgRaw);
+  if (innerRaw === undefined) {
+    throw new TemplateSyntaxError(
+      "assert message must be a quoted string literal (e.g. '{% assert COND : \"reason\" %}')",
+    );
+  }
+  const unescaped = innerRaw.replace(/\\(["'\\])/g, "$1");
+  if (unescaped.trim().length === 0) {
+    throw new TemplateSyntaxError("assert message must not be empty");
+  }
+  validateConditionSyntax(condition);
+  const body = callbacks.parseBody(unescaped);
+  return [
+    [
+      {
+        kind: NODE_ASSERT,
+        condition,
+        body,
+        pos: tagStart,
+        lineMap,
+      },
+    ],
+    afterTag,
+  ];
+}
+
+function stripExactQuotedLiteral(s: string): string | undefined {
+  if (s.length < 2) return undefined;
+  const q = s[0];
+  if (q !== QUOTE_DOUBLE && q !== QUOTE_SINGLE) return undefined;
+  for (let i = 1; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\") {
+      if (i + 1 >= s.length) return undefined;
+      i++;
+      continue;
+    }
+    if (ch === q) {
+      return i + 1 === s.length ? s.slice(1, i) : undefined;
+    }
+  }
+  return undefined;
+}
+
+function findTopLevelColon(s: string): number {
+  let depth = 0;
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === QUOTE_DOUBLE || ch === QUOTE_SINGLE) {
+      const q = ch;
+      i++;
+      while (i < s.length && s[i] !== q) {
+        if (s[i] === "\\" && i + 1 < s.length) i += 2;
+        else i++;
+      }
+      if (i < s.length) i++;
+      continue;
+    }
+    if (ch === PAREN_OPEN) depth++;
+    else if (ch === PAREN_CLOSE) depth = Math.max(0, depth - 1);
+    else if (ch === ":" && depth === 0) return i;
+    i++;
+  }
+  return -1;
 }

@@ -102,19 +102,22 @@ type alias `Priority` → class `Priority`.
 
 ### Type Mapping
 
-| Frontmatter Type            | Python Equivalent                             |
-| :-------------------------- | :-------------------------------------------- |
-| `str`                       | `str` (sanitized by default)                  |
-| `trusted str`               | `str` (emitted verbatim)                      |
-| `int`                       | `int`                                         |
-| `float`                     | `float`                                       |
-| `bool`                      | `bool`                                        |
-| `list(field = type, ...)`   | `list[GeneratedClass]`                        |
-| `list(type)`                | `list[PythonType]` (e.g. `list[str]`)         |
-| `struct(field = type, ...)` | `GeneratedClass`                              |
-| `enum(Variant, ...)`        | `GeneratedEnumClass`                          |
-| `option(type)`              | `Optional[PythonType]` (`PythonType \| None`) |
-| `tmpl(...)`                 | `Template` object or callable                 |
+| Frontmatter Type                   | Python Equivalent                             |
+| :--------------------------------- | :-------------------------------------------- |
+| `str`                              | `str` (sanitized by default)                  |
+| `trusted str`                      | `str` (emitted verbatim)                      |
+| `int`                              | `int`                                         |
+| `int(lo..=hi)` / `int(lo..hi)`     | `int` (range-checked at runtime)              |
+| `int enum(8, 16, ...)`             | `Literal[8, 16, ...]` (domain-checked)        |
+| `float`                            | `float`                                       |
+| `float(lo..=hi)` / `float(lo..hi)` | `float` (finite & range-checked)              |
+| `bool`                             | `bool`                                        |
+| `list(field = type, ...)`          | `list[GeneratedClass]`                        |
+| `list(type)`                       | `list[PythonType]` (e.g. `list[str]`)         |
+| `struct(field = type, ...)`        | `GeneratedClass`                              |
+| `enum(Variant, ...)`               | `GeneratedEnumClass`                          |
+| `option(type)`                     | `Optional[PythonType]` (`PythonType \| None`) |
+| `tmpl(...)`                        | `Template` object or callable                 |
 
 ### `load_types()` — load types without a template object
 
@@ -387,6 +390,8 @@ cache.clear()           # invalidate all entries
 | `tmpl.render_empty()`                          | Render a template with only defaults (no user args)            |
 | `tmpl.declarations()`                          | Return `[(name, type_str), …]` for all params                  |
 | `tmpl.consts()`                                | Return `{name: value, …}` for constants                        |
+| `tmpl.test_matrix_len()`                       | Number of compile-time verified `test-matrix:` points          |
+| `tmpl.render_test_point(index)`                | Render the `index`-th verification point                       |
 | `tmpl.validate_declarations_against(…)`        | Raise `DeclarationsMutatedError` if declarations changed       |
 | `tmpl.validate_against_template(expected)`     | Raise `DeclarationsMutatedError` if template contract diverged |
 
@@ -425,6 +430,9 @@ from md_tmpl import (
     UnknownFilterError,        # unknown filter name
     IncludeNotFoundError,      # missing included template file
     DeclarationsMutatedError,  # hot-reload declaration/sanitization mismatch
+    TemplatePanicError,        # {% panic(...) %} directive triggered
+    AssertionFailedError,      # {% assert COND : "msg" %} failed (.condition, .assertion_message)
+    TemplateArithmeticError,   # checked arithmetic overflow, div/0, or non-finite float
 )
 ```
 

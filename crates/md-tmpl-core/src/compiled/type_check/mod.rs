@@ -24,7 +24,7 @@
 //! - [`includes`]: cross-boundary `{% include %}` validation.
 //! - [`labels`]: the lightweight match-label-only pass.
 
-mod conditions;
+pub(in crate::compiled) mod conditions;
 mod environment;
 mod includes;
 mod labels;

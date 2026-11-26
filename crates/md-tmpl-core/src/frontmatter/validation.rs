@@ -209,7 +209,7 @@ pub(crate) fn add_implicit_param_types(fm: &mut Frontmatter) {
         let pascal = crate::types::to_pascal_case(&decl.name);
         if matches!(
             decl.var_type,
-            VarType::List(_) | VarType::Struct(_) | VarType::Enum(_)
+            VarType::List(_) | VarType::Struct(_) | VarType::Enum(_) | VarType::IntEnum(_)
         ) && !fm.type_aliases.contains_key(&pascal)
         {
             fm.type_aliases
@@ -227,7 +227,7 @@ pub(crate) fn add_implicit_param_types(fm: &mut Frontmatter) {
         let pascal = crate::types::to_pascal_case(&decl.name);
         if matches!(
             decl.var_type,
-            VarType::List(_) | VarType::Struct(_) | VarType::Enum(_)
+            VarType::List(_) | VarType::Struct(_) | VarType::Enum(_) | VarType::IntEnum(_)
         ) && !fm.type_aliases.contains_key(&pascal)
         {
             fm.type_aliases
@@ -270,6 +270,8 @@ mod tests {
             sanitize_notice: None,
             param_sanitize: HashMap::new(),
             type_alias_sanitize: HashMap::new(),
+            test_defaults: vec![],
+            test_matrix: vec![],
         }
     }
 

@@ -341,7 +341,7 @@ pub(super) fn bind_inline_includes(
                     bind_inline_includes(&mut arm.body, inline_templates, active_stack);
                 }
             }
-            super::Segment::Panic(inner) => {
+            super::Segment::Panic(inner) | super::Segment::Assert { message: inner, .. } => {
                 bind_inline_includes(inner, inline_templates, active_stack);
             }
             super::Segment::Static(_)

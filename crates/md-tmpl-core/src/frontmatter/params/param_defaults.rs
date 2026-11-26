@@ -257,6 +257,98 @@ pub(crate) fn parse_default_value_full(
     None
 }
 
+/// Evaluate a checked compile-time constant expression for scalar numeric/boolean defaults
+/// (`consts:`, `params:` defaults, `test-defaults:`, `test-matrix:`).
+///
+/// Returns `Ok(None)` when `var_type` is not scalar numeric/bool or `expr` does not look like
+/// a constant expression; returns `Err(msg)` when evaluation fails (e.g. division by zero,
+/// overflow, non-finite float, or unknown constant).
+pub(crate) fn eval_const_default_expr(
+    expr: &str,
+    var_type: &VarType,
+    available_consts: &HashMap<String, Value>,
+    type_aliases: &HashMap<String, VarType>,
+) -> Result<Option<Value>, String> {
+    let effective = match var_type {
+        VarType::Option(inner) => {
+            if expr.trim() == crate::consts::OPTION_NONE {
+                return Ok(Some(Value::None));
+            }
+            inner.as_ref()
+        }
+        other => other,
+    };
+    let expected = match effective {
+        VarType::Int | VarType::IntRange(_) | VarType::IntEnum(_) => {
+            tmpl_core::expr::ConstType::Int
+        }
+        VarType::Float | VarType::FloatRange(_) => tmpl_core::expr::ConstType::Float,
+        VarType::Bool => tmpl_core::expr::ConstType::Bool,
+        _ => return Ok(None),
+    };
+    let trimmed = expr.trim();
+    if trimmed.is_empty()
+        || crate::consts::strip_string_literal(trimmed).is_some()
+        || !tmpl_core::expr::looks_like_const_expr(trimmed)
+    {
+        return Ok(None);
+    }
+    let mut env = FrontmatterConstEnv {
+        consts: available_consts,
+        type_aliases,
+    };
+    let val = tmpl_core::expr::eval_const_expr(trimmed, expected, &mut env)?;
+    Ok(Some(match val {
+        tmpl_core::expr::ConstVal::Int(n) => Value::Int(n),
+        tmpl_core::expr::ConstVal::Float(f) => Value::Float(f),
+        tmpl_core::expr::ConstVal::Bool(b) => Value::Bool(b),
+        tmpl_core::expr::ConstVal::Enum { variant, .. } => Value::Str(variant),
+    }))
+}
+
+struct FrontmatterConstEnv<'a> {
+    consts: &'a HashMap<String, Value>,
+    type_aliases: &'a HashMap<String, VarType>,
+}
+
+impl tmpl_core::expr::ConstEnv for FrontmatterConstEnv<'_> {
+    fn resolve(&mut self, name: &str) -> Result<tmpl_core::expr::ConstVal, String> {
+        let Some(val) = self.consts.get(name) else {
+            return Err(alloc::format!("unknown constant '{name}'"));
+        };
+        match val {
+            Value::Int(n) => Ok(tmpl_core::expr::ConstVal::Int(*n)),
+            Value::Float(f) => Ok(tmpl_core::expr::ConstVal::Float(*f)),
+            Value::Bool(b) => Ok(tmpl_core::expr::ConstVal::Bool(*b)),
+            Value::Str(s) => {
+                // Check if this string constant matches a known unit enum variant.
+                for (alias_name, ty) in self.type_aliases {
+                    if let VarType::Enum(variants) = ty
+                        && variants.iter().any(|v| v.name == *s && v.fields.is_empty())
+                    {
+                        return Ok(tmpl_core::expr::ConstVal::Enum {
+                            type_name: Some(alias_name.clone()),
+                            variant: s.clone(),
+                            domain: variants.iter().map(|v| v.name.clone()).collect(),
+                        });
+                    }
+                }
+                Err(alloc::format!(
+                    "constant '{name}' is a string and cannot be used in numeric/boolean expressions"
+                ))
+            }
+            other => Err(alloc::format!(
+                "constant '{name}' has type '{}' and cannot be used in constant expressions",
+                other.type_name()
+            )),
+        }
+    }
+
+    fn is_local_name(&self, ident: &str) -> bool {
+        self.consts.contains_key(ident)
+    }
+}
+
 /// Return the enum variants for `var_type`, transparently unwrapping
 /// `option(T)` so `option(Stage)` is treated like `Stage`. Returns `None` for
 /// non-enum types.
@@ -276,7 +368,7 @@ fn enum_variants_of(var_type: &VarType) -> Option<&[crate::types::VariantDecl]> 
 /// Returns `None` when the type is not an enum or the default is not a
 /// qualified reference to one of its variants, so const/other fallbacks keep
 /// their generic error.
-pub(super) fn qualified_variant_default_error(default: &str, var_type: &VarType) -> Option<String> {
+pub(crate) fn qualified_variant_default_error(default: &str, var_type: &VarType) -> Option<String> {
     let variants = enum_variants_of(var_type)?;
     let (_, suffix) = default.rsplit_once(crate::consts::PATH_SEP)?;
     let suffix = suffix.trim();

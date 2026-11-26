@@ -128,6 +128,29 @@ function varTypeEquals(a: VarType, b: VarType): boolean {
     case TYPE_FLOAT:
     case TYPE_UNTYPED_LIST:
       return true;
+    case "int_range": {
+      const br = b as typeof a;
+      return (
+        a.min === br.min &&
+        a.max === br.max &&
+        a.inclusiveMax === br.inclusiveMax
+      );
+    }
+    case "float_range": {
+      const br = b as typeof a;
+      return (
+        a.min === br.min &&
+        a.max === br.max &&
+        a.inclusiveMax === br.inclusiveMax
+      );
+    }
+    case "int_enum": {
+      const be = b as typeof a;
+      return (
+        a.values.length === be.values.length &&
+        a.values.every((v, i) => v === be.values[i])
+      );
+    }
     case TYPE_ALIAS:
       return (b as typeof a).name === a.name;
     case TYPE_SCALAR_LIST:
@@ -184,6 +207,8 @@ function varTypeReferencesAlias(
   if (ty.kind === TYPE_ALIAS && aliasName && ty.name === aliasName) return true;
 
   switch (ty.kind) {
+    case TYPE_OPTION:
+      return varTypeReferencesAlias(ty.innerType, aliasType, aliasName);
     case TYPE_SCALAR_LIST:
       return varTypeReferencesAlias(ty.elementType, aliasType, aliasName);
     case TYPE_LIST:

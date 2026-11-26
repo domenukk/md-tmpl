@@ -20,7 +20,8 @@ Complete normative reference for `.tmpl.md` template syntax, the frontmatter typ
 - [String Interpolation](#string-interpolation)
 - [Control Flow](#control-flow)
 - [Option Types](#option-types)
-- [Panic Statements](#panic-statements)
+- [Assertions & Panic Statements](#assertions--panic-statements)
+- [Compile-Time Test Matrix & Reachability](#compile-time-test-matrix--reachability)
 - [Includes](#includes)
 - [Inline Templates](#inline-templates)
 - [Raw Blocks](#raw-blocks)
@@ -91,19 +92,22 @@ params:
 
 Every `params:`, `consts:`, and `env:` entry must carry an explicit type (`- name` or `- name := "v"` without `= type` is a compile error):
 
-| Annotation                  | Rust equivalent (`include_template!`)               | Semantics                                                                                                                                                                                               |
-| --------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `str`                       | `String`                                            | **Untrusted by default:** sanitized in place on emission (also inside `list(str)`, `option(str)`, `struct`, and `enum`). See [Declarative Parameter Sanitization](#declarative-parameter-sanitization). |
-| `trusted str`               | `String`                                            | Emitted verbatim for host-vouched fragments or include-path selectors. `untrusted str` spells out the default and overrides fields inside `trusted struct(...)`.                                        |
-| `bool` / `int` / `float`    | `bool` / `i64` / `f64`                              | Scalar primitives (`int` widens losslessly to `float` at runtime).                                                                                                                                      |
-| `list(field = type, ...)`   | `Vec<Params{Field}Item>`                            | Homogeneous list of typed structs.                                                                                                                                                                      |
-| `list(type)`                | `Vec<RustType>`                                     | Homogeneous scalar/alias list (e.g. `list(str)`, `list(int)`, `list(MyEnum)`).                                                                                                                          |
-| `struct(field = type, ...)` | `Params{Field}`                                     | Nested typed struct.                                                                                                                                                                                    |
-| `enum(V1, V2(f = type))`    | `Params{Field}`                                     | Sum type with unit and/or payload variants; payload fields narrow inside `{% match %}`.                                                                                                                 |
-| `option(type)`              | `Option<RustType>`                                  | Nullable wrapper (`None` / `Some`), distinct from user `enum` types. See [Option Types](#option-types).                                                                                                 |
-| `tmpl(field = type, ...)`   | Validated `Template` callable                       | Higher-order template reference validated against declared signature; `tmpl()` accepts any template with zero required params.                                                                          |
-| `AliasName`                 | Nominal alias to `types:` definition                | Reused directly across bare `T`, `list(T)`, and `option(T)` for enums, structs, and lists.                                                                                                              |
-| `stem.TypeName`             | Imported type (copied or mapped via `imports = {}`) | Resolved from `imports:`; see [Cross-Template Imports](#cross-template-imports).                                                                                                                        |
+| Annotation                         | Rust equivalent (`include_template!`)               | Semantics                                                                                                                                                                                               |
+| ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `str`                              | `String`                                            | **Untrusted by default:** sanitized in place on emission (also inside `list(str)`, `option(str)`, `struct`, and `enum`). See [Declarative Parameter Sanitization](#declarative-parameter-sanitization). |
+| `trusted str`                      | `String`                                            | Emitted verbatim for host-vouched fragments or include-path selectors. `untrusted str` spells out the default and overrides fields inside `trusted struct(...)`.                                        |
+| `bool` / `int` / `float`           | `bool` / `i64` / `f64`                              | Scalar primitives (`int` widens losslessly to `float` at runtime).                                                                                                                                      |
+| `int(lo..=hi)` / `int(lo..hi)`     | `i64` + `bounds::{NAME}_{MIN,MAX}` + `validate()`   | Bounded 64-bit integer range (inclusive `..=` or half-open `..`); bounds validated at compile time, on defaults, and on every render.                                                                   |
+| `float(lo..=hi)` / `float(lo..hi)` | `f64` + `bounds::{NAME}_{MIN,MAX}` + `validate()`   | Bounded finite IEEE-754 float range (rejects `NaN`, `±Inf`, and out-of-range values).                                                                                                                   |
+| `int enum(v1, v2, ...)`            | `#[repr(i64)]` enum (`V8`, `Neg1`, `ALL`, `VALUES`) | Closed-domain integer set; supports exhaustive `{% match %}`, displays as its integer value, and serializes as an integer under `serde`.                                                                |
+| `list(field = type, ...)`          | `Vec<Params{Field}Item>`                            | Homogeneous list of typed structs.                                                                                                                                                                      |
+| `list(type)`                       | `Vec<RustType>`                                     | Homogeneous scalar/alias list (e.g. `list(str)`, `list(int)`, `list(MyEnum)`).                                                                                                                          |
+| `struct(field = type, ...)`        | `Params{Field}`                                     | Nested typed struct.                                                                                                                                                                                    |
+| `enum(V1, V2(f = type))`           | `Params{Field}`                                     | Sum type with unit and/or payload variants; payload fields narrow inside `{% match %}`.                                                                                                                 |
+| `option(type)`                     | `Option<RustType>`                                  | Nullable wrapper (`None` / `Some`), distinct from user `enum` types. See [Option Types](#option-types).                                                                                                 |
+| `tmpl(field = type, ...)`          | Validated `Template` callable                       | Higher-order template reference validated against declared signature; `tmpl()` accepts any template with zero required params.                                                                          |
+| `AliasName`                        | Nominal alias to `types:` definition                | Reused directly across bare `T`, `list(T)`, and `option(T)` for enums, structs, and lists.                                                                                                              |
+| `stem.TypeName`                    | Imported type (copied or mapped via `imports = {}`) | Resolved from `imports:`; see [Cross-Template Imports](#cross-template-imports).                                                                                                                        |
 
 #### Template Parameter Signature Matching (`tmpl(...)`)
 
@@ -164,7 +168,7 @@ params:
 - **Enums:** Bare variant names only (`:= Active` or `:= Confirmed(evidence = "ok")`, including nested `{st = Build}`, `[Build]`, `option(Stage) := Build`). Qualified `Stage.Build` in default position, bare struct-variant names missing fields, and unknown variants are compile errors.
 - **Options:** `:= None` (absent) or `:= "hello"` (present).
 - **Structs & Lists:** `{msg = "a, b", retries = 3}` and `["red, green", "arr[0]"]` — commas and brackets inside quoted strings never split top-level items, and `\\`, `\"`, `\'` escapes are honored.
-- **Const references:** `:= MAX_RETRIES` or `:= config.DEFAULT_PATH` (type-checked against the declaration).
+- **Const references & expressions:** `:= MAX_RETRIES`, `:= config.DEFAULT_PATH`, or checked compile-time arithmetic/boolean expressions (`+`, `-`, `*`, `/`, `%`, `&&`, `||`, `!`, comparisons, `(...)`) over literals and earlier `consts:`/`env:` bindings (overflow and division by zero fail at compile time).
 
 ```rust
 use md_tmpl::Template;
@@ -679,10 +683,12 @@ Normal.
 
 Operators from highest to lowest precedence:
 
-1. `!` — unary logical NOT (the keyword `not` is invalid and rejected).
-2. `==`, `!=`, `<`, `>`, `<=`, `>=`, `in` — comparisons (`in` tests substring or list membership; when written `"Literal" in kinds(EnumType)`, variant membership is validated at compile time; comparing `enum` values with `==`/`!=` is a compile error).
-3. `&&` — short-circuit logical AND.
-4. `||` — short-circuit logical OR (parentheses `( ... )` group sub-expressions; empty `()` is a syntax error).
+1. Unary `-` (numeric negation) and `!` (logical NOT; the keyword `not` is invalid and rejected).
+2. `*`, `/`, `%` — checked multiplication, division, and integer remainder (`%` is rejected on `float`; runtime division/modulo by zero, integer overflow, or non-finite float raises `arithmetic_error`).
+3. `+`, `-` — checked addition and subtraction (binary `-` after an identifier requires surrounding whitespace so kebab-case names like `my-param` remain intact: write `my-param - 1`).
+4. `==`, `!=`, `<`, `>`, `<=`, `>=`, `in` — comparisons (`in` tests substring or list membership; when written `"Literal" in kinds(EnumType)`, variant membership is validated at compile time; comparing `enum` values with `==`/`!=` is a compile error).
+5. `&&` — short-circuit logical AND (prevents evaluating guarded division on the RHS).
+6. `||` — short-circuit logical OR (parentheses `( ... )` group sub-expressions; empty `()` is a syntax error).
 
 ```markdown
 > {% if (a > 0 || b > 0) && !disabled %}active{% /if %}
@@ -803,7 +809,23 @@ params:
 
 ---
 
-## Panic Statements
+## Assertions & Panic Statements
+
+`{% assert COND : "message {{ expr }}" %}` checks an arbitrary condition (including inline arithmetic) and aborts rendering with a typed `assertion_failed` error (`AssertionFailedError` / `ErrAssertionFailed`) carrying the raw condition and interpolated message when `COND` is false. Passing assertions emit no output and narrow any conjuncted `has(opt)` option parameters for all subsequent sibling statements in the same block:
+
+<!-- prettier-ignore -->
+```markdown
+---
+params:
+  - count = int(1..=100)
+  - label = option(str)
+---
+
+> {% assert count % 2 == 0 : "count must be even, got {{ count }}" %}
+> {% assert has(label) : "label is required" %}
+
+{{ label }}: {{ count }}
+```
 
 `{% panic("message {{ expr }}") %}` or `{% panic(var_expr) %}` aborts rendering immediately with a typed `panic` error (`TemplatePanicError` / `ErrPanic`) carrying the rendered message:
 
@@ -812,6 +834,33 @@ params:
 > {% if count < 0 %}
 > {% panic("count must not be negative: {{ count }}") %}
 > {% /if %}
+```
+
+---
+
+## Compile-Time Test Matrix & Reachability
+
+- **`test-defaults:` and `test-matrix:`** declare representative parameter combinations directly in frontmatter (`- name = value` in `test-defaults:`, `- { k = v, ... }` rows in `test-matrix:`). Every matrix row merges over `test-defaults:` and param defaults, then compiles and renders during `Template::from_source` / `include_template!` / `template!` — catching failing `{% assert %}`, `{% panic %}`, range/enum violations, and arithmetic errors at build time. Every backend exposes `test_matrix_len()` / `render_test_point(index)` (and `TEST_MATRIX_LEN` / `render_test_point` in macro modules).
+- **Finite-domain reachability:** When a branch condition depends only on finite-domain parameters (`bool`, unit `enum(...)`, `int enum(...)`, small `int(lo..=hi)`, `option(<finite>)`), compilation exhaustively proves whether each `{% if %}` / `{% elif %}` / `{% else %}` branch is reachable under all enclosing guards and prior `{% assert %}` invariants, rejecting provably dead branches with an unreachable-branch syntax error. Literal-only, `consts:`-only, and `env:` feature-flag guards are intentionally exempt.
+
+<!-- prettier-ignore -->
+```markdown
+---
+params:
+  - bits = int enum(8, 16, 32)
+  - lanes = int(1..=4)
+
+test-defaults:
+  - lanes = 2
+
+test-matrix:
+  - { bits = 8 }
+  - { bits = 32, lanes = 4 }
+---
+
+> {% assert bits * lanes >= 16 : "total width too small" %}
+
+> {% match bits %}{% case 8 %}u8{% case 16 %}u16{% case 32 %}u32{% /match %}x{{ lanes }}
 ```
 
 ---
@@ -984,4 +1033,6 @@ Syntax errors report **1-based, file-absolute** line numbers (counting frontmatt
 | `unknown_filter`       | `filter`                          | Unknown filter encountered dynamically at render time.                           |
 | `include_not_found`    | `include`                         | Target file of `{% include %}` cannot be found/read.                             |
 | `declarations_mutated` | `details`                         | Hot-reload parameter or sanitization contract mismatch.                          |
+| `assertion_failed`     | `condition`, `message`            | `{% assert COND : "msg" %}` evaluated to `false` at render time.                 |
+| `arithmetic_error`     | — (message only)                  | Checked division/modulo by zero, integer overflow, or non-finite float.          |
 | `panic` / `io`         | — (message only)                  | `{% panic(...) %}` / filesystem I/O error.                                       |

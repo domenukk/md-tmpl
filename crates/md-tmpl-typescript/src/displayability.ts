@@ -4,7 +4,10 @@ import {
   TYPE_STR,
   TYPE_BOOL,
   TYPE_INT,
+  TYPE_INT_RANGE,
+  TYPE_INT_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_LIST,
   TYPE_STRUCT,
   TYPE_ENUM,
@@ -15,6 +18,7 @@ import {
   TYPE_UNTYPED_LIST,
   PIPE,
   OPTION_SOME,
+  OPTION_NONE,
   MATCH_DEFAULT,
   OP_IN_SPACED,
   NODE_EXPR,
@@ -59,7 +63,10 @@ function isDisplayableType(ty: VarType): boolean {
   return (
     ty.kind === TYPE_STR ||
     ty.kind === TYPE_INT ||
+    ty.kind === TYPE_INT_RANGE ||
+    ty.kind === TYPE_INT_ENUM ||
     ty.kind === TYPE_FLOAT ||
+    ty.kind === TYPE_FLOAT_RANGE ||
     ty.kind === TYPE_BOOL
   );
 }
@@ -151,15 +158,33 @@ function extractAllHasNarrowings(
   env: TypeEnv,
 ): [string, VarType][] {
   if (!condition.includes("has(")) return [];
+  let s = condition.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    let depth = 0;
+    let wraps = true;
+    for (let i = 0; i < s.length - 1; i++) {
+      if (s[i] === "(") depth++;
+      else if (s[i] === ")") {
+        depth--;
+        if (depth === 0) {
+          wraps = false;
+          break;
+        }
+      }
+    }
+    if (!wraps) break;
+    s = s.slice(1, -1).trim();
+  }
+  if (findTopLevelOp(s, ["||"]) !== -1) return [];
   const results: [string, VarType][] = [];
-  const opIdx = findTopLevelOp(condition, ["&&"]);
+  const opIdx = findTopLevelOp(s, ["&&"]);
   if (opIdx !== -1) {
-    const left = condition.slice(0, opIdx).trim();
-    const right = condition.slice(opIdx + 2).trim();
+    const left = s.slice(0, opIdx).trim();
+    const right = s.slice(opIdx + 2).trim();
     results.push(...extractAllHasNarrowings(left, env));
     results.push(...extractAllHasNarrowings(right, env));
   } else {
-    const n = extractHasNarrowing(condition, env);
+    const n = extractHasNarrowing(s, env);
     if (n) results.push(n);
   }
   return results;
@@ -214,21 +239,46 @@ const EMPTY_INLINE_SIGS: ReadonlyMap<string, InlineTemplateSignature> =
   new Map();
 const EMPTY_GLOBAL_NAMES: ReadonlySet<string> = new Set();
 
+function stripOuterMatchingParens(s: string): string {
+  let cur = s.trim();
+  while (cur.startsWith("(") && cur.endsWith(")")) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < cur.length; i++) {
+      const ch = cur[i];
+      if (ch === "'" || ch === '"') {
+        const q = ch;
+        i++;
+        while (i < cur.length && cur[i] !== q) {
+          if (cur[i] === "\\" && i + 1 < cur.length) i += 2;
+          else i++;
+        }
+        continue;
+      }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0 && i < cur.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    cur = cur.slice(1, -1).trim();
+  }
+  return cur;
+}
+
 function checkConditionLeaf(
   sub: string,
   currentEnv: TypeEnv,
   errors: ValidationError[],
   node?: Parameters<typeof nodeLoc>[0],
 ): void {
-  let s = sub.trim();
-  while (s.startsWith("(") && s.endsWith(")")) {
-    s = s.slice(1, -1).trim();
-  }
+  let s = stripOuterMatchingParens(sub);
   while (s.startsWith("!")) {
-    s = s.slice(1).trim();
-    while (s.startsWith("(") && s.endsWith(")")) {
-      s = s.slice(1, -1).trim();
-    }
+    s = stripOuterMatchingParens(s.slice(1));
   }
   if (!s) return;
 
@@ -265,7 +315,64 @@ function checkConditionLeaf(
     return;
   }
 
-  if (s.includes(OP_IN_SPACED) || s.startsWith(TAG_MATCH_PREFIX)) {
+  if (s.includes(OP_IN_SPACED)) {
+    return;
+  }
+  if (s.startsWith(TAG_MATCH_PREFIX)) {
+    const matchClause = s.slice(TAG_MATCH_PREFIX.length).trim();
+    const caseIdx = matchClause.indexOf(" case ");
+    if (caseIdx !== -1) {
+      const targetExpr = matchClause.slice(0, caseIdx).trim();
+      const variantsPart = matchClause.slice(caseIdx + 6).trim();
+      const targetTy = currentEnv.resolveExprType(targetExpr);
+      const variants = variantsPart
+        .split("|")
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0);
+      if (targetTy?.kind === TYPE_INT_ENUM) {
+        const domainCsv = targetTy.values.map(String).join(", ");
+        for (const label of variants) {
+          if (label === MATCH_DEFAULT) continue;
+          if (
+            !/^-?\d+$/.test(label) ||
+            !targetTy.values.includes(Number(label))
+          ) {
+            errors.push({
+              message: `match-as-condition on '${targetExpr}': unknown integer variant '${label}' (declared values: ${domainCsv})`,
+              node,
+            });
+          }
+        }
+      } else if (targetTy?.kind === TYPE_ENUM) {
+        const valid = targetTy.variants.map((v) => v.name);
+        for (const label of variants) {
+          if (label !== MATCH_DEFAULT && !valid.includes(label)) {
+            errors.push({
+              message: `match-as-condition on '${targetExpr}': unknown variant '${label}' (declared variants: ${valid.join(", ")})`,
+              node,
+            });
+          }
+        }
+      } else if (targetTy?.kind === TYPE_OPTION) {
+        for (const label of variants) {
+          if (
+            label !== MATCH_DEFAULT &&
+            label !== OPTION_SOME &&
+            label !== OPTION_NONE
+          ) {
+            errors.push({
+              message: `match-as-condition on '${targetExpr}': unknown variant '${label}' (option type supports only '${OPTION_SOME}' and '${OPTION_NONE}')`,
+              node,
+            });
+          }
+        }
+      } else if (targetTy !== undefined) {
+        errors.push({
+          message: `match-as-condition on '${targetExpr}': expected enum or option type, got ${formatVarType(targetTy)}`,
+          node,
+        });
+      }
+    }
     return;
   }
 
@@ -362,12 +469,25 @@ function findTopLevelOp(str: string, ops: string[]): number {
  */
 function walkNodesWithNarrowing(
   nodes: readonly import("./parser.js").Node[],
-  env: TypeEnv,
+  initialEnv: TypeEnv,
   ctx: WalkContext,
 ): void {
   const { errors } = ctx;
+  let env = initialEnv;
   for (const node of nodes) {
     switch (node.kind) {
+      case "assert": {
+        validateStaticCondition(node.condition, env, errors, node);
+        walkNodesWithNarrowing(node.body, env, ctx);
+        for (const [path, innerType] of extractAllHasNarrowings(
+          node.condition,
+          env,
+        )) {
+          env = env.withNarrowing(path, innerType);
+        }
+        break;
+      }
+
       case NODE_EXPR: {
         const res = resolveExprWithCheck(node.expr, env);
         if (typeof res === "string") {
@@ -470,6 +590,100 @@ function walkNodesWithNarrowing(
                 node,
               });
             }
+          }
+        } else if (exprType?.kind === "int_enum") {
+          const declared = exprType.values;
+          const domainCsv = declared.map(String).join(", ");
+          const covered = new Set<number>();
+          let hasDefault =
+            node.elseArm !== undefined || node.inlineGuard !== undefined;
+          for (const arm of node.arms) {
+            for (const rawLabel of arm.variants) {
+              const label = rawLabel.trim();
+              if (label === "_") {
+                if (arm.guard === undefined) hasDefault = true;
+                continue;
+              }
+              if (!/^-?\d+$/.test(label)) {
+                errors.push({
+                  message: `match on '${exprPath}': invalid integer enum variant '${label}' (declared values: ${domainCsv})`,
+                  node,
+                });
+                continue;
+              }
+              const n = Number(label);
+              if (!declared.includes(n)) {
+                errors.push({
+                  message: `match on '${exprPath}': unknown integer enum variant '${String(n)}' (declared values: ${domainCsv})`,
+                  node,
+                });
+                continue;
+              }
+              if (arm.guard === undefined) {
+                if (covered.has(n)) {
+                  errors.push({
+                    message: `match on '${exprPath}': duplicate case arm for integer variant '${String(n)}'`,
+                    node,
+                  });
+                } else {
+                  covered.add(n);
+                }
+              }
+            }
+            if (arm.guard !== undefined) {
+              validateStaticCondition(arm.guard, env, errors, node);
+            }
+            walkNodesWithNarrowing(arm.body, env, ctx);
+          }
+          if (node.inlineGuard !== undefined) {
+            const label = node.inlineGuard.variant.trim();
+            if (
+              label !== "_" &&
+              (!/^-?\d+$/.test(label) || !declared.includes(Number(label)))
+            ) {
+              errors.push({
+                message: `match on '${exprPath}': unknown integer enum variant '${label}' (declared values: ${domainCsv})`,
+                node,
+              });
+            }
+          }
+          if (!hasDefault) {
+            const missing = declared.filter((v) => !covered.has(v));
+            if (missing.length > 0) {
+              errors.push({
+                message: `non-exhaustive match on '${exprPath}': missing integer variant(s): ${missing.map(String).join(", ")}`,
+                node,
+              });
+            }
+          }
+        } else if (exprType?.kind === "int_range") {
+          const checkRangeLabel = (rawLabel: string) => {
+            const label = rawLabel.trim();
+            if (label === "_") return;
+            if (/^-?\d+$/.test(label)) {
+              const n = Number(label);
+              const inRange = exprType.inclusiveMax
+                ? n >= exprType.min && n <= exprType.max
+                : n >= exprType.min && n < exprType.max;
+              if (!inRange) {
+                errors.push({
+                  message: `match on '${exprPath}': case label '${String(n)}' is outside declared range ${formatVarType(exprType)}`,
+                  node,
+                });
+              }
+            }
+          };
+          for (const arm of node.arms) {
+            for (const rawLabel of arm.variants) {
+              checkRangeLabel(rawLabel);
+            }
+            if (arm.guard !== undefined) {
+              validateStaticCondition(arm.guard, env, errors, node);
+            }
+            walkNodesWithNarrowing(arm.body, env, ctx);
+          }
+          if (node.inlineGuard !== undefined) {
+            checkRangeLabel(node.inlineGuard.variant);
           }
         } else if (exprType?.kind === TYPE_OPTION) {
           for (const arm of node.arms) {

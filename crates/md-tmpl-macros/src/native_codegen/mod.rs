@@ -70,6 +70,8 @@ pub(super) fn normalize_var_type(vt: &VarType) -> VarType {
         return VarType::Option(Box::new(normalize_var_type(inner)));
     }
     match vt {
+        VarType::IntRange(_) => VarType::Int,
+        VarType::FloatRange(_) => VarType::Float,
         VarType::Struct(fields) => VarType::Struct(normalize_decls(fields)),
         VarType::List(fields) => VarType::List(normalize_decls(fields)),
         VarType::Enum(variants) => VarType::Enum(
@@ -119,11 +121,16 @@ impl NativeScope {
                 "{struct_name_str}{}",
                 md_tmpl_core::to_pascal_case(&decl.name)
             );
+            let (expr, var_type) = if matches!(decl.var_type, VarType::IntEnum(_)) {
+                (quote! { self.#ident.get() }, VarType::Int)
+            } else {
+                (quote! { self.#ident }, normalize_var_type(&decl.var_type))
+            };
             bindings.insert(
                 decl.name.clone(),
                 Binding {
-                    expr: quote! { self.#ident },
-                    var_type: normalize_var_type(&decl.var_type),
+                    expr,
+                    var_type,
                     type_prefix,
                 },
             );
@@ -377,6 +384,7 @@ fn codegen_segment(seg: &Segment, scope: &NativeScope, counter: &mut usize) -> O
                 }
             })
         }
+        Segment::Assert { .. } => None,
         Segment::Expr { expr, filters } => codegen_expr(expr, filters, scope),
         Segment::ForLoop {
             binding,

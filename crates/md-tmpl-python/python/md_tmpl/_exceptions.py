@@ -218,3 +218,43 @@ class TemplatePanicError(TemplateError):
             message: Human-readable panic message.
         """
         super().__init__(message)
+
+
+class AssertionFailedError(TemplateError):
+    """Raised when a {% assert COND : "message" %} guard evaluates to false."""
+
+    kind = "assertion_failed"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        condition: str,
+        assertion_message: str,
+    ) -> None:
+        """Initialise the assertion-failed error.
+
+        Args:
+            message: Human-readable error message.
+            condition: The assertion condition expression that evaluated to false.
+            assertion_message: The rendered diagnostic message from the assertion.
+        """
+        super().__init__(message)
+        self.condition = condition
+        self.assertion_message = assertion_message
+
+
+class TemplateArithmeticError(TemplateError):
+    """Raised when checked condition arithmetic fails (div/0, overflow, NaN)."""
+
+    kind = "arithmetic_error"
+
+    def __init__(self, message: str, *, details: str) -> None:
+        """Initialise the arithmetic error.
+
+        Args:
+            message: Human-readable error message.
+            details: Structured arithmetic failure description.
+        """
+        super().__init__(message)
+        self.details = details

@@ -1,17 +1,18 @@
 [package]
 name = "md-tmpl-core"
-version = "0.10.8"
+version = "0.10.9"
 edition = "2024"
 rust-version = "1.85"
 description = "Core template engine for md-tmpl — parsing, compilation, and rendering"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/domenukk/md-tmpl"
+readme = "README.md"
 keywords = ["template", "prompt", "markdown", "llm", "agent"]
 categories = ["template-engine", "text-processing"]
 
 [features]
 default = ["std", "serde", "cbor", "flexbuffers"]
-std = ["hashbrown/default", "thiserror/std", "ciborium?/std"]
+std = ["tmpl-core/std", "hashbrown/default", "thiserror/std", "ciborium?/std"]
 serde = ["dep:serde", "hashbrown/serde"]
 # CBOR (de)serialization via ciborium — `no_std` compatible.
 cbor = ["serde", "dep:ciborium"]
@@ -19,15 +20,13 @@ cbor = ["serde", "dep:ciborium"]
 flexbuffers = ["std", "serde", "dep:flexbuffers"]
 
 [dependencies]
+tmpl-core = { version = "0.10.9", path = "../tmpl-core", default-features = false }
 thiserror = { version = "2", default-features = false }
 hashbrown = { version = "0.17", default-features = false, features = [
   "allocator-api2",
   "default-hasher",
 ] }
 itoa = { version = "1", default-features = false }
-# Non-optional: re-exported from `__private` so generated param structs always
-# get a `TypedBuilder` derive without downstream crates depending on it directly.
-typed-builder = { workspace = true }
 serde = { version = "1", default-features = false, features = [
   "derive",
   "alloc",

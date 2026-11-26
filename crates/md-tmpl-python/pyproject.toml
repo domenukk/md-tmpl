@@ -4,8 +4,9 @@ build-backend = "maturin"
 
 [project]
 name = "md-tmpl"
-version = "0.10.8"
+version = "0.10.9"
 description = "Strongly-typed template engine for LLM prompts"
+readme = "README.md"
 license = { text = "Apache-2.0 OR MIT" }
 requires-python = ">=3.10"
 dependencies = ["flatbuffers>=25.12"]

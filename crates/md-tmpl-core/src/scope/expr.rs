@@ -172,6 +172,17 @@ pub enum ConditionOperand {
         /// Filter chain applied to the resolved base value.
         filters: Vec<ParsedFilter>,
     },
+    /// Unary numeric negation (`-x`).
+    Neg(alloc::boxed::Box<Self>),
+    /// Checked binary numeric arithmetic (`lhs + rhs`, `-`, `*`, `/`, `%`).
+    BinOp {
+        /// Arithmetic operator.
+        op: tmpl_core::expr::ArithOp,
+        /// Left-hand operand.
+        left: alloc::boxed::Box<Self>,
+        /// Right-hand operand.
+        right: alloc::boxed::Box<Self>,
+    },
 }
 
 fn parse_condition_filters(filter_chain: &str) -> Result<Vec<ParsedFilter>, TemplateError> {
@@ -208,6 +219,11 @@ impl ConditionOperand {
             });
         }
 
+        // 0. Binary arithmetic (`+`, `-`, `*`, `/`, `%`) and parenthesised sub-operands.
+        if let Some(arith_op) = super::arith::try_parse_binary_or_paren(token)? {
+            return Ok(arith_op);
+        }
+
         // 1. String literals (with optional {{ expr }} interpolation)
         if let Some(inner) = crate::consts::strip_string_literal(token) {
             let inner = crate::consts::unescape_string_literal(inner);
@@ -231,6 +247,11 @@ impl ConditionOperand {
         //    every position).
         if let Some(num) = parse_number_literal(token) {
             return Ok(Self::Literal(num));
+        }
+
+        // 4. Unary numeric negation (`-x`, `-(a + b)`).
+        if let Some(neg_op) = super::arith::try_parse_unary_neg(token)? {
+            return Ok(neg_op);
         }
 
         // 5. Function calls: idx(binding), len(list), kind(enum), kinds(enum), has(opt), unsafe_trust(str)
@@ -360,6 +381,15 @@ impl ConditionOperand {
                     owned_value = crate::filter::apply_filter_parsed(f, &owned_value)?;
                 }
                 Ok(Cow::Owned(owned_value))
+            }
+            Self::Neg(inner) => {
+                let val = inner.resolve(scope)?;
+                super::arith::eval_neg(&val).map(Cow::Owned)
+            }
+            Self::BinOp { op, left, right } => {
+                let lhs = left.resolve(scope)?;
+                let rhs = right.resolve(scope)?;
+                super::arith::eval_binop(*op, &lhs, &rhs).map(Cow::Owned)
             }
         }
     }

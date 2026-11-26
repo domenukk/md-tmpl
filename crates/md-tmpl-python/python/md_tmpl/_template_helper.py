@@ -103,6 +103,14 @@ class _TemplateWithTypes:
         """Return parameter declarations as (name, type) tuples."""
         return self._native.declarations()
 
+    def test_matrix_len(self) -> int:
+        """Return the number of frontmatter test-matrix entries."""
+        return self._native.test_matrix_len()
+
+    def render_test_point(self, index: int) -> str:
+        """Render the frontmatter test-matrix entry at ``index``."""
+        return self._native.render_test_point(index)
+
     def __repr__(self) -> str:
         return f"template({self._path!r})"
 

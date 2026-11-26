@@ -12,6 +12,7 @@ import {
   varTypeToString,
 } from "../frontmatter.js";
 import {
+  AssertionFailedError,
   IncludeNotFoundError,
   TemplateError,
   TemplatePanicError,
@@ -37,6 +38,7 @@ import {
   NODE_INCLUDE,
   NODE_MATCH,
   NODE_PANIC,
+  NODE_ASSERT,
   NODE_TEXT,
   NODE_TMPL,
   TYPE_OPTION,
@@ -60,6 +62,7 @@ import {
   type CompiledDirectCondition,
   compileDirectCondition,
   evalCompiledDirectCondition,
+  evaluateDirectCondition,
   getDirectVariantName,
   isOptionMatch,
 } from "./condition.js";
@@ -198,6 +201,10 @@ export function precompileDirectNodes(nodes: Node[]): void {
       case NODE_PANIC:
         precompileDirectNodes(node.body);
         break;
+      case NODE_ASSERT:
+        node._compiled = compileDirectCondition(node.condition);
+        precompileDirectNodes(node.body);
+        break;
       default:
         break;
     }
@@ -317,8 +324,15 @@ export function renderDirect(
   options?: DirectRenderOptions,
   defaults?: ReadonlyMap<string, unknown>,
   declaredNames?: ReadonlySet<string>,
+  floatVars?: ReadonlySet<string>,
 ): string {
-  const scope = new DirectScope(params, constJsValues, defaults, declaredNames);
+  const scope = new DirectScope(
+    params,
+    constJsValues,
+    defaults,
+    declaredNames,
+    floatVars,
+  );
   return renderDirectNodes(nodes, scope, options);
 }
 
@@ -535,6 +549,17 @@ export function renderDirectNodes(
       case NODE_PANIC: {
         const msg = renderDirectNodes(node.body, scope, options);
         throw new TemplatePanicError(msg.trim());
+      }
+
+      case NODE_ASSERT: {
+        const ok = node._compiled
+          ? evalCompiledDirectCondition(node._compiled, scope)
+          : evaluateDirectCondition(node.condition, scope);
+        if (!ok) {
+          const msg = renderDirectNodes(node.body, scope, options);
+          throw new AssertionFailedError(node.condition, msg);
+        }
+        break;
       }
 
       case NODE_INCLUDE: {

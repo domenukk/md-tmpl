@@ -26,12 +26,14 @@ export class DirectScope {
   private loopDepth = 0;
   private readonly loopPool: DirectLoopFrame[];
   private layers: Map<string, unknown>[] | undefined;
+  private readonly floatVars: ReadonlySet<string> | undefined;
 
   constructor(
     topLevel: ReadonlyMap<string, unknown> | Record<string, unknown>,
     consts: ReadonlyMap<string, unknown>,
     defaults?: ReadonlyMap<string, unknown>,
     _declaredNames?: ReadonlySet<string>,
+    floatVars?: ReadonlySet<string>,
   ) {
     if (topLevel instanceof Map) {
       this.topMap = topLevel;
@@ -42,6 +44,19 @@ export class DirectScope {
     this.hasConsts = consts.size > 0;
     this.defaults = defaults && defaults.size > 0 ? defaults : undefined;
     this.loopPool = [];
+    this.floatVars = floatVars && floatVars.size > 0 ? floatVars : undefined;
+  }
+
+  /** Return `true` when `name` is statically declared as `float` or `float(lo..hi)`. */
+  isFloatVar(name: string): boolean {
+    if (this.floatVars === undefined) return false;
+    if (this.floatVars.has(name)) return true;
+    const stripped = name.startsWith("params.")
+      ? name.slice(7)
+      : name.startsWith("consts.")
+        ? name.slice(7)
+        : undefined;
+    return stripped !== undefined && this.floatVars.has(stripped);
   }
 
   /** Reset this scope for a new top-level parameter object without allocating. */

@@ -680,3 +680,99 @@ template{i}: {{{{ x }}}}"
         "no renders succeeded across {NUM_THREADS} threads"
     );
 }
+
+#[test]
+fn cache_normalizes_crlf_line_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    let child_path = dir.path().join("child.tmpl.md");
+    std::fs::write(
+        &child_path,
+        b"---\r\nparams: [item = str]\r\n---\r\nItem: {{ item }}\r\n",
+    )
+    .unwrap();
+    let main_path = dir.path().join("main.tmpl.md");
+    std::fs::write(
+        &main_path,
+        b"---\r\nparams: [name = str]\r\n---\r\nHello {{ name }}!\r\n\r\n> {% include [child](./child.tmpl.md) with item=name %}\r\n\r\nDone\r\n",
+    )
+    .unwrap();
+
+    let lf_path = dir.path().join("main_lf.tmpl.md");
+    std::fs::write(
+        &lf_path,
+        "---
+params: [name = str]
+---
+Hello {{ name }}!
+
+> {% include [child](./child.tmpl.md) with item=name %}
+
+Done
+",
+    )
+    .unwrap();
+
+    let cache = TemplateCache::new();
+    let cached = cache.load(&main_path).unwrap();
+    let cached_lf = cache.load(&lf_path).unwrap();
+    assert_eq!(cached.source_hash(), cached_lf.source_hash());
+
+    let direct = crate::Template::from_file(&main_path).unwrap();
+
+    let mut ctx = crate::Context::new();
+    ctx.set("name", "world");
+    let cached_out = cached.render_ctx_cached(&ctx, &cache).unwrap();
+    let direct_out = direct.render_ctx(&ctx).unwrap();
+    assert!(
+        !cached_out.contains('\r'),
+        "cached output leaked \\r: {cached_out:?}"
+    );
+    assert_eq!(cached_out, direct_out);
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_detects_atomic_rename_with_identical_mtime_and_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("atomic.tmpl.md");
+    let tmp = dir.path().join("atomic.tmpl.md.tmp");
+    let fixed_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+
+    let v1 = r"---
+params: [x = str]
+---
+AAA:{{ x }}";
+    let v2 = r"---
+params: [x = str]
+---
+BBB:{{ x }}";
+    assert_eq!(v1.len(), v2.len());
+
+    std::fs::write(&path, v1).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(fixed_mtime)
+        .unwrap();
+
+    let cache = TemplateCache::new();
+    let t1 = cache.load(&path).unwrap();
+
+    // Atomic save via temp file + rename with identical mtime AND identical byte length;
+    // FileStamp compares (mtime, len, dev, ino) so the new inode triggers recompilation.
+    std::fs::write(&tmp, v2).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp)
+        .unwrap()
+        .set_modified(fixed_mtime)
+        .unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+
+    let t2 = cache.load(&path).unwrap();
+    assert_ne!(t1.source_hash(), t2.source_hash());
+    let mut ctx = crate::Context::new();
+    ctx.set("x", "ok");
+    assert_eq!(t2.render_ctx(&ctx).unwrap(), "BBB:ok");
+}

@@ -85,9 +85,11 @@ function validateUnaryExpr(s: string): void {
       validateOrExpr(inner);
       return;
     }
-    throw new TemplateSyntaxError(
-      `unclosed '(' in condition: '${t}' — missing matching ')'`,
-    );
+    if (!condHasBalancedParens(t)) {
+      throw new TemplateSyntaxError(
+        `unclosed '(' in condition: '${t}' — missing matching ')'`,
+      );
+    }
   }
   validatePrimary(t);
 }
@@ -140,7 +142,124 @@ function validateOperand(token: string): void {
   if (trimmed.length === 0) {
     throw new TemplateSyntaxError("empty token in expression");
   }
+  // Check top-level arithmetic splits so dangling operators like `a +` fail at compile time.
+  const arithSplit = findTopLevelArithSplit(trimmed);
+  if (arithSplit !== undefined) {
+    const lhs = trimmed.slice(0, arithSplit.idx).trim();
+    const rhs = trimmed.slice(arithSplit.idx + 1).trim();
+    if (lhs.length === 0) {
+      throw new TemplateSyntaxError(
+        `missing left-hand operand before '${arithSplit.op}'`,
+      );
+    }
+    if (rhs.length === 0) {
+      throw new TemplateSyntaxError(
+        `missing right-hand operand after '${arithSplit.op}'`,
+      );
+    }
+    validateOperand(lhs);
+    validateOperand(rhs);
+    return;
+  }
+  const unwrapped = condStripBalancedParens(trimmed);
+  if (unwrapped !== undefined) {
+    if (unwrapped.trim().length === 0) {
+      throw new TemplateSyntaxError("empty parenthesised expression '()'");
+    }
+    validateOperand(unwrapped);
+    return;
+  }
+  if (trimmed.startsWith("-") && !/^-\d+(?:\.\d+)?$/.test(trimmed)) {
+    const rest = trimmed.slice(1).trim();
+    if (rest.length === 0) {
+      throw new TemplateSyntaxError(
+        "dangling unary '-' operator: missing operand",
+      );
+    }
+    validateOperand(rest);
+    return;
+  }
   validateFilters(trimmed);
+}
+
+function condHasBalancedParens(s: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === QUOTE_DOUBLE || ch === QUOTE_SINGLE) {
+      i = skipQuotedStr(s, i, ch);
+      continue;
+    }
+    if (ch === PAREN_OPEN) depth++;
+    else if (ch === PAREN_CLOSE) {
+      depth--;
+      if (depth < 0) return false;
+    }
+    i++;
+  }
+  return depth === 0;
+}
+
+function findTopLevelArithSplit(
+  s: string,
+): { idx: number; op: string } | undefined {
+  let depth = 0;
+  let addSplit: { idx: number; op: string } | undefined;
+  let mulSplit: { idx: number; op: string } | undefined;
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === QUOTE_DOUBLE || ch === QUOTE_SINGLE) {
+      i = skipQuotedStr(s, i, ch);
+      continue;
+    }
+    if (ch === PAREN_OPEN) depth++;
+    else if (ch === PAREN_CLOSE) depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      if (ch === "+" && !isUnaryArithPos(s, i)) {
+        addSplit = { idx: i, op: "+" };
+      } else if (ch === "-" && isBinaryMinusPos(s, i)) {
+        addSplit = { idx: i, op: "-" };
+      } else if (ch === "*" || ch === "/" || ch === "%") {
+        mulSplit = { idx: i, op: ch };
+      }
+    }
+    i++;
+  }
+  return addSplit ?? mulSplit;
+}
+
+function isUnaryArithPos(s: string, idx: number): boolean {
+  for (let j = idx - 1; j >= 0; j--) {
+    const ch = s[j];
+    if (ch === " " || ch === "\t") continue;
+    return (
+      ch === "+" ||
+      ch === "-" ||
+      ch === "*" ||
+      ch === "/" ||
+      ch === "%" ||
+      ch === "("
+    );
+  }
+  return true;
+}
+
+function isBinaryMinusPos(s: string, idx: number): boolean {
+  if (idx === 0) return false;
+  const prev = s[idx - 1];
+  if (prev !== " " && prev !== "\t" && prev !== ")") return false;
+  return !isUnaryArithPos(s, idx);
+}
+
+function skipQuotedStr(s: string, start: number, quote: string): number {
+  let i = start + 1;
+  while (i < s.length && s[i] !== quote) {
+    if (s[i] === BACKSLASH && i + 1 < s.length) i += 2;
+    else i++;
+  }
+  return i < s.length ? i + 1 : i;
 }
 
 /**

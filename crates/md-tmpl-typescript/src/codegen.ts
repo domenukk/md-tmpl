@@ -365,8 +365,12 @@ class CodegenContext {
       case TYPE_BOOL:
         return "boolean";
       case TYPE_INT:
+      case "int_range":
       case TYPE_FLOAT:
+      case "float_range":
         return "number";
+      case "int_enum":
+        return vt.values.map(String).join(" | ");
       case TYPE_SCALAR_LIST:
         return `readonly ${this.varTypeToTs(fieldName, vt.elementType)}[]`;
       case TYPE_LIST: {
@@ -679,6 +683,12 @@ function varTypeToLabel(vt: VarType): string {
     case TYPE_INT:
     case TYPE_FLOAT:
       return vt.kind;
+    case "int_range":
+      return `int(${String(vt.min)}${vt.inclusiveMax ? "..=" : ".."}${String(vt.max)})`;
+    case "int_enum":
+      return `int enum(${vt.values.map(String).join(", ")})`;
+    case "float_range":
+      return `float(${String(vt.min)}${vt.inclusiveMax ? "..=" : ".."}${String(vt.max)})`;
     case TYPE_SCALAR_LIST:
       return `list(${varTypeToLabel(vt.elementType)})`;
     case TYPE_LIST:
@@ -719,8 +729,12 @@ function varTypeToTsType(
     case TYPE_BOOL:
       return "boolean";
     case TYPE_INT:
+    case "int_range":
     case TYPE_FLOAT:
+    case "float_range":
       return "number";
+    case "int_enum":
+      return vt.values.map(String).join(" | ");
     case TYPE_SCALAR_LIST:
       return `${varTypeToTsType(_fieldName, vt.elementType, typeAliases)}[]`;
     case TYPE_LIST:

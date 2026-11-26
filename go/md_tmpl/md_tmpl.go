@@ -29,7 +29,11 @@
 package md_tmpl
 
 /*
-#cgo LDFLAGS: -L${SRCDIR}/../../target/release -lmd_tmpl_ffi -ldl -lpthread -lm
+#cgo linux LDFLAGS: -L${SRCDIR}/../../target/release -lmd_tmpl_ffi -ldl -lpthread -lm
+#cgo darwin LDFLAGS: -L${SRCDIR}/../../target/release -lmd_tmpl_ffi -ldl -lpthread -lm
+#cgo freebsd openbsd netbsd LDFLAGS: -L${SRCDIR}/../../target/release -lmd_tmpl_ffi -lpthread -lm
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/../../target/x86_64-pc-windows-gnu/release
+#cgo windows LDFLAGS: -L${SRCDIR}/../../target/release -lmd_tmpl_ffi -lws2_32 -luserenv -lbcrypt -lntdll -ladvapi32 -ldbghelp -lkernel32 -lm
 #cgo CFLAGS: -I${SRCDIR}/../../crates/md-tmpl-ffi/include
 
 #include <stdlib.h>
@@ -102,6 +106,8 @@ const (
 	KindDeclarationsMutated ErrorKind = "declarations_mutated"
 	KindExtraParams         ErrorKind = "extra_params"
 	KindPanic               ErrorKind = "panic"
+	KindAssertionFailed     ErrorKind = "assertion_failed"
+	KindArithmeticError     ErrorKind = "arithmetic_error"
 	// KindUnknown is used when the engine returns an error without a
 	// recognizable kind prefix (e.g. errors originating in the FFI shim).
 	KindUnknown ErrorKind = ""
@@ -143,24 +149,30 @@ type TemplateError struct {
 	// ([KindIncludeNotFound]).
 	Include string
 	// Details describes how the parameter contract changed
-	// ([KindDeclarationsMutated]).
+	// ([KindDeclarationsMutated]) or the arithmetic error detail ([KindArithmeticError]).
 	Details string
+	// Condition is the failing condition expression ([KindAssertionFailed]).
+	Condition string
+	// AssertionMessage is the rendered diagnostic message ([KindAssertionFailed]).
+	AssertionMessage string
 }
 
 // errorPayload is the JSON payload appended to transported errors by the FFI
 // (see pt error strings: "<kind>\x1f<message>[\x1f<json>]").
 type errorPayload struct {
-	Line     int      `json:"line"`
-	Snippet  string   `json:"snippet"`
-	Variable string   `json:"variable"`
-	Missing  []string `json:"missing"`
-	Extra    []string `json:"extra"`
-	Path     string   `json:"path"`
-	Expected string   `json:"expected"`
-	Actual   string   `json:"actual"`
-	Filter   string   `json:"filter"`
-	Include  string   `json:"include"`
-	Details  string   `json:"details"`
+	Line      int      `json:"line"`
+	Snippet   string   `json:"snippet"`
+	Variable  string   `json:"variable"`
+	Missing   []string `json:"missing"`
+	Extra     []string `json:"extra"`
+	Path      string   `json:"path"`
+	Expected  string   `json:"expected"`
+	Actual    string   `json:"actual"`
+	Filter    string   `json:"filter"`
+	Include   string   `json:"include"`
+	Details   string   `json:"details"`
+	Condition string   `json:"condition"`
+	Message   string   `json:"message"`
 }
 
 // Error implements the error interface.
@@ -185,6 +197,8 @@ var (
 	ErrDeclarationsMutated = &TemplateError{Kind: KindDeclarationsMutated}
 	ErrExtraParams         = &TemplateError{Kind: KindExtraParams}
 	ErrPanic               = &TemplateError{Kind: KindPanic}
+	ErrAssertionFailed     = &TemplateError{Kind: KindAssertionFailed}
+	ErrArithmeticError     = &TemplateError{Kind: KindArithmeticError}
 )
 
 // errKindSep is the ASCII Unit Separator (U+001F) the FFI uses to delimit the
@@ -378,6 +392,7 @@ func parseError(raw string) error {
 				te.Missing, te.Extra = p.Missing, p.Extra
 				te.Path, te.Expected, te.Actual = p.Path, p.Expected, p.Actual
 				te.Filter, te.Include, te.Details = p.Filter, p.Include, p.Details
+				te.Condition, te.AssertionMessage = p.Condition, p.Message
 			} else {
 				// Keep the typed kind and message even if the payload is malformed.
 				te.Message = rest

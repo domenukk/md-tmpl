@@ -64,7 +64,7 @@ Priority: {{ kind(priority) }}
 
 ## Installation
 
-Available on crates.io: <https://crates.io/crates/md-tmpl> (and <https://crates.io/crates/md-tmpl-macros>)
+Available on crates.io: <https://crates.io/crates/md-tmpl> (plus <https://crates.io/crates/tmpl-core>, <https://crates.io/crates/md-tmpl-core>, and <https://crates.io/crates/md-tmpl-macros>)
 
 ```bash
 cargo add md-tmpl
@@ -78,7 +78,8 @@ cargo add md-tmpl
 
 | Feature                        | Syntax / Example                                                                                                                                                                                                                                                           |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Typed parameters**           | `str` (untrusted by default), `trusted str`, `int`, `float`, `bool`, `list(…)`, `struct(…)`, `enum(…)`, `option(…)`, `tmpl(…)`                                                                                                                                             |
+| **Typed parameters**           | `str` (untrusted by default), `trusted str`, `int`, `int(lo..=hi)`, `int enum(...)`, `float`, `float(lo..=hi)`, `bool`, `list(…)`, `struct(…)`, `enum(…)`, `option(…)`, `tmpl(…)`                                                                                          |
+| **Compile-time verification**  | Checked const & condition arithmetic, `{% assert COND : "msg" %}` with `has()` narrowing, frontmatter `test-defaults:` / `test-matrix:`, and finite-domain unreachable-branch checking                                                                                     |
 | **Prompt-injection hardening** | `str` values are sanitized wherever they are emitted (control tokens, invisible characters, enclosing-tag breakouts); trust follows the value through includes; `trusted str` and `unsafe_trust(…)` opt out explicitly; `sanitize` / `quarantine` filters                  |
 | **Type aliases**               | `types:` block defines reusable named types (`Priority = enum(High, Low)`)                                                                                                                                                                                                 |
 | **Cross-template imports**     | `imports:` pulls types via dotted paths (`stem.TypeName`)                                                                                                                                                                                                                  |
@@ -129,30 +130,34 @@ let output = greeting::Params { name: "World".into() }
 assert_eq!(output, "Hello World!\n");
 ```
 
-## `TypedBuilder` Integration
+## Built-in Typestate Builder & Constraints
 
-Every generated param struct derives `TypedBuilder` for compile-time-checked
-builder construction. This is **always available** — no feature
-flag to enable and no `typed-builder` dependency to add yourself (the derive is
-re-exported by `md-tmpl`):
+Every generated param struct ships with a built-in, zero-dependency
+compile-time typestate builder (no external builder crate required, and
+`.build()` cannot panic). Frontmatter `:=` defaults make those setters
+optional on the builder:
 
 ```rust
 # md_tmpl::include_template!("prompts/greeting.tmpl.md");
 let params = greeting::Params::builder()
-    .name("Alice")       // setter(into): accepts &str or String
+    .name("Alice")       // accepts &str or String (Into<String>)
     .count(42)
     .build();            // `items` defaults to vec![]
 
 let output = params.render().unwrap();
 ```
 
-| Field type                     | Builder behaviour                                                     |
-| ------------------------------ | --------------------------------------------------------------------- |
-| `String`                       | `setter(into)` — accepts `&str`, `String`, or anything `Into<String>` |
-| `Vec<…>`                       | `default` — omit the field to get an empty `Vec`                      |
-| Scalars (`i64`, `f64`, `bool`) | Required                                                              |
+| Field type                              | Builder behaviour                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------- |
+| Any field with frontmatter `:=` default | Optional — omit the setter to use the frontmatter default                       |
+| `String`                                | Accepts `&str`, `String`, or anything `Into<String>`                            |
+| `Vec<…>`                                | Optional — defaults to an empty `Vec`, accepts `IntoIterator`                   |
+| `Option<T>`                             | Optional — defaults to `None`                                                   |
+| `int(lo..=hi)` / `float(lo..=hi)`       | Emits `bounds::*_MIN` / `*_MAX` / `*_MAX_INCLUSIVE` + `validate()`/`is_valid()` |
+| `int enum(8, 16, 32)`                   | Generates a `#[repr(i64)]` enum (`V8`, `V16`, `V32`, `ALL`, `VALUES`, `get()`)  |
+| Scalars (`i64`, `f64`, `bool`)          | Required unless a frontmatter `:=` default is declared                          |
 
-Sub-structs also derive `TypedBuilder`:
+Sub-structs generate the same typestate builder:
 
 ```rust
 # md_tmpl::include_template!("prompts/greeting.tmpl.md");
@@ -165,6 +170,36 @@ let params = greeting::Params::builder()
     .count(1)
     .items(vec![item])
     .build();
+```
+
+Bounded numeric parameters, closed integer enums, `{% assert %}`, and
+`test-matrix:` work directly with the generated module:
+
+```rust
+md_tmpl::template!(r#"---
+types:
+  - Width = int enum(8, 16, 32)
+
+params:
+  - bits = Width := 16
+  - count = int(1..=10) := 4
+
+test-matrix:
+  - { bits = 8, count = 2 }
+  - { bits = 32, count = 10 }
+---
+> {% assert bits * count >= 16 : "total too small" %}
+
+{{ bits }}x{{ count }}"# => bounded);
+
+assert_eq!(bounded::bounds::COUNT_MIN, 1);
+assert_eq!(bounded::bounds::COUNT_MAX, 10);
+assert_eq!(bounded::TEST_MATRIX_LEN, 2);
+assert_eq!(bounded::render_test_point(0).unwrap().trim(), "8x2");
+
+let p = bounded::Params::builder().build();
+assert!(p.is_valid());
+assert_eq!(p.render().unwrap().trim(), "16x4");
 ```
 
 ## serde Integration
@@ -327,8 +362,10 @@ let output = greeting::Params {
 
 ## Caching
 
-`TemplateCache` hashes file contents — unchanged files return cached
-compilations. `render_cached()` extends this to included templates:
+`TemplateCache` combines `tmpl_core::stamp::FileStamp` (`mtime`, `len`, `dev`,
+`ino`) freshness checks with content hashing — unchanged files return cached
+compilations without re-reading disk, while atomic renames and edits invalidate
+immediately. `render_ctx_cached()` extends this to included templates:
 
 ```rust
 use md_tmpl::TemplateCache;

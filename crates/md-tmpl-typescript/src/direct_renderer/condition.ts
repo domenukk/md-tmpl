@@ -16,6 +16,12 @@ import {
   TYPE_STR,
   unescapeStringLiteral,
 } from "../consts.js";
+import {
+  applyCheckedDirectArith,
+  applyCheckedDirectNeg,
+  type DirectArithVal,
+  parenGroupIsArith,
+} from "../condition_arith.js";
 import { DirectScope } from "./scope.js";
 import { directIsTruthy } from "./display.js";
 import {
@@ -596,7 +602,10 @@ export function parseDirectAtom(ctx: DirectParseCtx): boolean {
   if (!t)
     throw new TemplateSyntaxError("unexpected end of condition expression");
 
-  if (t.kind === DirectTokKind.LParen) {
+  if (
+    t.kind === DirectTokKind.LParen &&
+    !parenGroupIsArith(ctx.tokens, ctx.pos)
+  ) {
     advanceDirect(ctx);
     if (peekDirect(ctx)?.kind === DirectTokKind.RParen) {
       throw new TemplateSyntaxError(
@@ -617,17 +626,78 @@ export function parseDirectAtom(ctx: DirectParseCtx): boolean {
     return parseDirectMatchCondition(ctx);
   }
 
-  const operand = parseDirectOperand(ctx);
+  const left = parseDirectArithAdd(ctx);
   const next = peekDirect(ctx);
   if (next && isDirectComparisonOp(next.kind)) {
     const op = advanceDirect(ctx);
-    const rightOperand = parseDirectOperand(ctx);
-    const left = resolveDirectOperandValue(operand, ctx.scope);
-    const right = resolveDirectOperandValue(rightOperand, ctx.scope);
-    return evaluateDirectComparison(left, right, op.kind);
+    const right = parseDirectArithAdd(ctx);
+    return evaluateDirectComparison(left.value, right.value, op.kind);
   }
 
-  return directIsTruthy(resolveDirectOperandValue(operand, ctx.scope));
+  return directIsTruthy(left.value);
+}
+
+function parseDirectArithAdd(ctx: DirectParseCtx): DirectArithVal {
+  let acc = parseDirectArithMul(ctx);
+  for (;;) {
+    const k = peekDirect(ctx)?.kind;
+    if (k === DirectTokKind.Plus || k === DirectTokKind.Minus) {
+      advanceDirect(ctx);
+      acc = applyCheckedDirectArith(k, acc, parseDirectArithMul(ctx));
+    } else {
+      break;
+    }
+  }
+  return acc;
+}
+
+function parseDirectArithMul(ctx: DirectParseCtx): DirectArithVal {
+  let acc = parseDirectArithUnary(ctx);
+  for (;;) {
+    const k = peekDirect(ctx)?.kind;
+    if (
+      k === DirectTokKind.Star ||
+      k === DirectTokKind.Slash ||
+      k === DirectTokKind.Percent
+    ) {
+      advanceDirect(ctx);
+      acc = applyCheckedDirectArith(k, acc, parseDirectArithUnary(ctx));
+    } else {
+      break;
+    }
+  }
+  return acc;
+}
+
+function parseDirectArithUnary(ctx: DirectParseCtx): DirectArithVal {
+  const t = peekDirect(ctx);
+  if (t?.kind === DirectTokKind.Minus) {
+    advanceDirect(ctx);
+    return applyCheckedDirectNeg(parseDirectArithUnary(ctx));
+  }
+  if (t?.kind === DirectTokKind.LParen) {
+    advanceDirect(ctx);
+    if (peekDirect(ctx)?.kind === DirectTokKind.RParen) {
+      throw new TemplateSyntaxError(
+        "empty parentheses '()' in condition expression",
+      );
+    }
+    const inner = parseDirectArithAdd(ctx);
+    if (peekDirect(ctx)?.kind !== DirectTokKind.RParen) {
+      throw new TemplateSyntaxError(
+        "unclosed parenthesis ')' expected in condition",
+      );
+    }
+    advanceDirect(ctx);
+    return inner;
+  }
+  const operand = parseDirectOperand(ctx);
+  const value = resolveDirectOperandValue(operand, ctx.scope);
+  const isFloat =
+    (operand.kind === DirectTokKind.NumLit && operand.value.includes(".")) ||
+    (operand.kind === DirectTokKind.Ident &&
+      ctx.scope.isFloatVar(operand.value));
+  return { value, isFloat };
 }
 
 export function parseDirectMatchCondition(ctx: DirectParseCtx): boolean {
@@ -644,14 +714,20 @@ export function parseDirectMatchCondition(ctx: DirectParseCtx): boolean {
 
   const variants: string[] = [];
   const firstVar = peekDirect(ctx);
-  if (firstVar?.kind !== DirectTokKind.Ident) {
+  if (
+    firstVar?.kind !== DirectTokKind.Ident &&
+    firstVar?.kind !== DirectTokKind.NumLit
+  ) {
     throw new TemplateSyntaxError("expected variant name after 'case'");
   }
   variants.push(advanceDirect(ctx).value);
   while (peekDirect(ctx)?.kind === DirectTokKind.Pipe) {
     advanceDirect(ctx);
     const nextVar = peekDirect(ctx);
-    if (nextVar?.kind !== DirectTokKind.Ident) {
+    if (
+      nextVar?.kind !== DirectTokKind.Ident &&
+      nextVar?.kind !== DirectTokKind.NumLit
+    ) {
       throw new TemplateSyntaxError("expected variant name after '|'");
     }
     variants.push(advanceDirect(ctx).value);
@@ -790,7 +866,10 @@ export function skipDirectUnaryExpr(ctx: DirectParseCtx): void {
 export function skipDirectAtom(ctx: DirectParseCtx): void {
   const t = peekDirect(ctx);
   if (!t) return;
-  if (t.kind === DirectTokKind.LParen) {
+  if (
+    t.kind === DirectTokKind.LParen &&
+    !parenGroupIsArith(ctx.tokens, ctx.pos)
+  ) {
     advanceDirect(ctx);
     skipDirectOrExpr(ctx);
     if (peekDirect(ctx)?.kind === DirectTokKind.RParen) advanceDirect(ctx);
@@ -809,12 +888,47 @@ export function skipDirectAtom(ctx: DirectParseCtx): void {
     }
     return;
   }
-  skipDirectOperand(ctx);
+  skipDirectArithExpr(ctx);
   const next = peekDirect(ctx);
   if (next && isDirectComparisonOp(next.kind)) {
     advanceDirect(ctx);
-    skipDirectOperand(ctx);
+    skipDirectArithExpr(ctx);
   }
+}
+
+function skipDirectArithExpr(ctx: DirectParseCtx): void {
+  skipDirectArithUnary(ctx);
+  for (;;) {
+    const k = peekDirect(ctx)?.kind;
+    if (
+      k === DirectTokKind.Plus ||
+      k === DirectTokKind.Minus ||
+      k === DirectTokKind.Star ||
+      k === DirectTokKind.Slash ||
+      k === DirectTokKind.Percent
+    ) {
+      advanceDirect(ctx);
+      skipDirectArithUnary(ctx);
+    } else {
+      break;
+    }
+  }
+}
+
+function skipDirectArithUnary(ctx: DirectParseCtx): void {
+  const t = peekDirect(ctx);
+  if (t?.kind === DirectTokKind.Minus) {
+    advanceDirect(ctx);
+    skipDirectArithUnary(ctx);
+    return;
+  }
+  if (t?.kind === DirectTokKind.LParen) {
+    advanceDirect(ctx);
+    skipDirectArithExpr(ctx);
+    if (peekDirect(ctx)?.kind === DirectTokKind.RParen) advanceDirect(ctx);
+    return;
+  }
+  skipDirectOperand(ctx);
 }
 
 export function skipDirectOrExpr(ctx: DirectParseCtx): void {

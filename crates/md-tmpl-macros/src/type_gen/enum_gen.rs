@@ -255,6 +255,7 @@ fn emit_enum_definition(
         EnumKind::Mixed => generate_mixed_enum_impls(enum_ident, variants),
         EnumKind::DataOnly => generate_data_enum_impls(enum_ident, variants),
     };
+    let range_validator = super::int_enum_gen::generate_enum_range_validator(enum_ident, variants);
 
     quote! {
         #[doc = #doc]
@@ -265,6 +266,7 @@ fn emit_enum_definition(
 
         #custom_serde
         #extra_impls
+        #range_validator
     }
 }
 

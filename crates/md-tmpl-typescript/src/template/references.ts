@@ -22,6 +22,7 @@ import {
   NODE_INCLUDE,
   NODE_TMPL,
   NODE_PANIC,
+  NODE_ASSERT,
   normalizeVariablePath,
 } from "../consts.js";
 
@@ -248,6 +249,25 @@ function extractOperandRefs(
   refs: Set<string>,
   loopBindings: ReadonlySet<string>,
 ): void {
+  // Split top-level arithmetic operands (`a + b`, `(a + b) * c`, `-x`) so all referenced vars count as used.
+  const arithSplit = splitTopLevelArithRef(operand.trim());
+  if (arithSplit !== undefined) {
+    extractOperandRefs(arithSplit[0], refs, loopBindings);
+    extractOperandRefs(arithSplit[1], refs, loopBindings);
+    return;
+  }
+  const trimmedOp = operand.trim();
+  if (trimmedOp.startsWith("(") && trimmedOp.endsWith(")")) {
+    const inner = stripMatchingParensRef(trimmedOp);
+    if (inner !== undefined) {
+      extractOperandRefs(inner, refs, loopBindings);
+      return;
+    }
+  }
+  if (trimmedOp.startsWith("-") && !/^-\d+(?:\.\d+)?$/.test(trimmedOp)) {
+    extractOperandRefs(trimmedOp.slice(1).trim(), refs, loopBindings);
+    return;
+  }
   // If the base (before any trailing filters and inside any `unsafe_trust(...)`
   // wrapper) is a string literal with interpolation, extract {{ expr }} refs.
   const baseOperand = unwrapUnsafeTrustCall(
@@ -266,6 +286,83 @@ function extractOperandRefs(
   if (root) {
     refs.add(root);
   }
+}
+
+function stripMatchingParensRef(s: string): string | undefined {
+  if (!s.startsWith("(") || !s.endsWith(")")) return undefined;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      i++;
+      while (i < s.length && s[i] !== q) {
+        if (s[i] === BACKSLASH && i + 1 < s.length) i += 2;
+        else i++;
+      }
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return i === s.length - 1 ? s.slice(1, i) : undefined;
+    }
+  }
+  return undefined;
+}
+
+function splitTopLevelArithRef(s: string): [string, string] | undefined {
+  let depth = 0;
+  let addIdx = -1;
+  let mulIdx = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      i++;
+      while (i < s.length && s[i] !== q) {
+        if (s[i] === BACKSLASH && i + 1 < s.length) i += 2;
+        else i++;
+      }
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      if (ch === "+" && i > 0) {
+        addIdx = i;
+      } else if (
+        ch === "-" &&
+        i > 0 &&
+        (s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === ")")
+      ) {
+        // Only treat `-` as binary subtraction when the previous non-space char
+        // is an operand end (not another arithmetic operator or `(`).
+        let prev = i - 1;
+        while (prev >= 0 && (s[prev] === " " || s[prev] === "\t")) prev--;
+        const pc = prev >= 0 ? s[prev] : undefined;
+        if (
+          pc !== undefined &&
+          pc !== "+" &&
+          pc !== "-" &&
+          pc !== "*" &&
+          pc !== "/" &&
+          pc !== "%" &&
+          pc !== "("
+        ) {
+          addIdx = i;
+        }
+      } else if (ch === "*" || ch === "/" || ch === "%") {
+        mulIdx = i;
+      }
+    }
+  }
+  const idx = addIdx !== -1 ? addIdx : mulIdx;
+  if (idx === -1) return undefined;
+  const lhs = s.slice(0, idx).trim();
+  const rhs = s.slice(idx + 1).trim();
+  if (lhs.length === 0 || rhs.length === 0) return undefined;
+  return [lhs, rhs];
 }
 
 /** Extract variable references from {{ expr }} interpolations inside a string. */
@@ -559,6 +656,11 @@ function collectRefsInner(
         break;
 
       case NODE_PANIC:
+        collectRefsInner(node.body, refs, loopBindings, forBindings);
+        break;
+
+      case NODE_ASSERT:
+        extractConditionVariables(node.condition, refs, loopBindings);
         collectRefsInner(node.body, refs, loopBindings, forBindings);
         break;
     }

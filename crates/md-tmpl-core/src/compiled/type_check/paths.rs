@@ -155,11 +155,16 @@ pub(crate) fn resolve_field<'a>(ty: &'a VarType, field: &str) -> FieldResult<'a>
         }
 
         // Scalars and templates have no fields — always an error.
-        VarType::Str | VarType::Int | VarType::Float | VarType::Bool | VarType::Tmpl(_) => {
-            FieldResult::NotAvailable {
-                reason: format!("cannot access field '{field}' on {ty}"),
-            }
-        }
+        VarType::Str
+        | VarType::Int
+        | VarType::IntRange(_)
+        | VarType::IntEnum(_)
+        | VarType::Float
+        | VarType::FloatRange(_)
+        | VarType::Bool
+        | VarType::Tmpl(_) => FieldResult::NotAvailable {
+            reason: format!("cannot access field '{field}' on {ty}"),
+        },
 
         // option(T) — field access on an option is not valid; use has() + match.
         VarType::Option(_) => FieldResult::NotAvailable {

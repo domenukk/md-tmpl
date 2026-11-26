@@ -355,7 +355,12 @@ pub fn split_pipe_aware(expr: &str) -> (&str, &str) {
             PAREN_OPEN if in_quote.is_none() => depth += 1,
             PAREN_CLOSE if in_quote.is_none() && depth > 0 => depth -= 1,
             PIPE if in_quote.is_none() && depth == 0 => {
-                return (&expr[..i], &expr[i + 1..]);
+                let bytes = expr.as_bytes();
+                let prev_pipe = i > 0 && bytes[i - 1] == b'|';
+                let next_pipe = bytes.get(i + 1) == Some(&b'|');
+                if !prev_pipe && !next_pipe {
+                    return (&expr[..i], &expr[i + 1..]);
+                }
             }
             _ => {}
         }

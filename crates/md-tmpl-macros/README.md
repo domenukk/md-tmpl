@@ -52,13 +52,17 @@ assert_eq!(output, "\nHello Alice!\n");
 
 - **`pub fn template() -> &'static Template`** — pre-parsed template singleton.
 - **`pub struct Params { ... }`** — typed parameter struct with:
+  - `builder()` — zero-dependency compile-time typestate builder honoring frontmatter `:=` defaults.
+  - `validate()` / `is_valid()` — check declared numeric range and finiteness constraints (also enforced automatically in `render()`).
   - `render()` — render using the embedded template.
   - `render_reloaded(tmpl)` — render with an externally-loaded template (hot-reload).
   - `validate_template(tmpl)` — check template compatibility.
   - `to_context()` — convert to a `Context`.
+- **`pub mod bounds`** — `*_MIN`, `*_MAX`, `*_MAX_INCLUSIVE` constants for bounded numeric parameters.
+- **`TEST_MATRIX_LEN` & `render_test_point(index)`** — compile-time verified `test-defaults:` / `test-matrix:` helpers.
 - Sub-structs for compound types (e.g. `ParamsItemsItem`).
 - Constants from the `consts:` block.
-- Type aliases / enums from the `types:` block.
+- Type aliases, `#[repr(i64)]` closed integer enums (`int enum(...)`), and tagged enums from the `types:` block.
 
 ### `template!`
 
@@ -108,20 +112,23 @@ let output = greeting::Params {
 
 ## Type Mapping
 
-| Frontmatter Type            | Rust Type                                            |
-| :-------------------------- | :--------------------------------------------------- |
-| `str`                       | `String` (sanitized by default)                      |
-| `trusted str`               | `String` (emitted verbatim)                          |
-| `int`                       | `i64`                                                |
-| `float`                     | `f64`                                                |
-| `bool`                      | `bool`                                               |
-| `list(field = type, ...)`   | `Vec<Params{Field}Item>` (auto-generated sub-struct) |
-| `list(type)`                | `Vec<RustType>` (e.g. `Vec<String>`)                 |
-| `struct(field = type, ...)` | `Params{Field}` (auto-generated sub-struct)          |
-| `enum(Variant, ...)`        | `Params{Field}` (auto-generated enum)                |
-| `option(T)`                 | `Option<RustType>`                                   |
-| `tmpl(field = type, ...)`   | `Params{Field}` (template callable)                  |
-| `tmpl()`                    | `Params{Field}` (template callable without args)     |
+| Frontmatter Type                   | Rust Type                                            |
+| :--------------------------------- | :--------------------------------------------------- |
+| `str`                              | `String` (sanitized by default)                      |
+| `trusted str`                      | `String` (emitted verbatim)                          |
+| `int`                              | `i64`                                                |
+| `int(lo..=hi)` / `int(lo..hi)`     | `i64` (range-checked + `bounds::*` constants)        |
+| `int enum(8, 16, ...)`             | `#[repr(i64)]` generated enum (`V8`, `V16`, `Neg1`)  |
+| `float`                            | `f64`                                                |
+| `float(lo..=hi)` / `float(lo..hi)` | `f64` (finite & range-checked + `bounds::*`)         |
+| `bool`                             | `bool`                                               |
+| `list(field = type, ...)`          | `Vec<Params{Field}Item>` (auto-generated sub-struct) |
+| `list(type)`                       | `Vec<RustType>` (e.g. `Vec<String>`)                 |
+| `struct(field = type, ...)`        | `Params{Field}` (auto-generated sub-struct)          |
+| `enum(Variant, ...)`               | `Params{Field}` (auto-generated enum)                |
+| `option(T)`                        | `Option<RustType>`                                   |
+| `tmpl(field = type, ...)`          | `Params{Field}` (template callable)                  |
+| `tmpl()`                           | `Params{Field}` (template callable without args)     |
 
 ## License
 

@@ -1,11 +1,15 @@
 use quote::quote;
 
 use crate::{
+    builder_gen::{BuilderFieldSpec, generate_builder_tokens},
     codegen::{codegen_value_as_rust_literal, is_scalar},
     crate_path,
     type_gen::{
-        contains_tmpl_field, fields_are_eq_and_hash, typed_dict_codegen, typed_enum_codegen,
-        typed_list_codegen, typed_option_codegen,
+        contains_tmpl_field, fields_are_eq_and_hash,
+        int_enum_gen::{
+            generate_validation_methods, has_range_constraints, typed_int_enum_codegen,
+        },
+        typed_dict_codegen, typed_enum_codegen, typed_list_codegen, typed_option_codegen,
     },
 };
 
@@ -37,15 +41,22 @@ fn render_method_tokens(
 ) -> proc_macro2::TokenStream {
     let cp = crate_path();
     let estimated_capacity = md_tmpl_core::compiled::render::estimate_output_capacity(segments);
+    let validate_prefix = if has_range_constraints(&frontmatter.declarations) {
+        quote! { self.validate()?; }
+    } else {
+        quote! {}
+    };
     let render_into_body = if let Some(native_tokens) =
         crate::native_codegen::try_codegen_native_render(frontmatter, segments, struct_name)
     {
         quote! {
+            #validate_prefix
             #native_tokens
             ::core::result::Result::Ok(())
         }
     } else {
         quote! {
+            #validate_prefix
             let ctx = self.to_context();
             template().render_ctx_into(&ctx, __out)
         }
@@ -111,6 +122,7 @@ pub(crate) fn generate_struct_tokens(
     let struct_name_str = struct_name.to_string();
     let mut sub_structs = Vec::new();
     let mut fields = Vec::new();
+    let mut builder_fields = Vec::new();
     let mut set_stmts = Vec::new();
     let mut expected_vars = Vec::new();
 
@@ -126,15 +138,21 @@ pub(crate) fn generate_struct_tokens(
             alias_override,
         );
 
-        let builder_attrs = builder_field_attrs(&decl.var_type);
         let rename_attr = crate::serde_rename_attr(&decl.name);
         let vis = crate::field_vis(&decl.name);
         let field_doc = format!("Template parameter `{}` (`{}`).", decl.name, decl.var_type);
         fields.push(quote! {
             #[doc = #field_doc]
             #rename_attr
-            #builder_attrs
             #vis #field_name: #field_type
+        });
+        builder_fields.push(BuilderFieldSpec {
+            raw_name: &decl.name,
+            ident: field_name.clone(),
+            var_type: &decl.var_type,
+            rust_type: field_type,
+            default_value: decl.default_value.as_ref(),
+            parent_struct: &struct_name_str,
         });
         set_stmts.push(field_set(quote! { self.#field_name }, var_name_str));
         expected_vars.push(var_name_str.clone());
@@ -153,6 +171,8 @@ pub(crate) fn generate_struct_tokens(
     let has_tmpl_fields = contains_tmpl_field(&frontmatter.declarations);
     let is_eq_and_hash = fields_are_eq_and_hash(&frontmatter.declarations);
     let derive_attrs = struct_derive_attrs(has_tmpl_fields, is_eq_and_hash);
+    let builder_tokens = generate_builder_tokens(struct_name, &builder_fields);
+    let validation_methods = generate_validation_methods(&frontmatter.declarations);
 
     let render_methods = render_method_tokens(frontmatter, segments, struct_name);
     let cp = crate_path();
@@ -168,6 +188,8 @@ pub(crate) fn generate_struct_tokens(
         pub struct #struct_name {
             #(#fields),*
         }
+
+        #builder_tokens
 
         impl #struct_name {
             /// Expected variable names this struct was generated from.
@@ -224,6 +246,7 @@ pub(crate) fn generate_struct_tokens(
                 ctx
             }
 
+            #validation_methods
             #render_methods
         }
     }
@@ -333,9 +356,9 @@ pub(crate) fn build_struct_docs(
 /// `has_tmpl_fields` — when `true`, serde derives are omitted because
 /// `Arc<Template>` does not support `Serialize` / `Deserialize`.
 ///
-/// The `TypedBuilder` derive is **always** emitted, routed through the crate's
-/// `__private` re-export (`#cp::__private::TypedBuilder`) so downstream crates
-/// get a builder without needing their own `typed-builder` dependency.
+/// A zero-dependency const-generic typestate builder (`ParamsBuilder`) is
+/// **always** emitted alongside the struct so downstream crates get a
+/// compile-time-checked builder without needing any external builder crate.
 ///
 /// **Feature flag design:** `cfg!(feature = "serde")` checks the *proc-macro
 /// crate's own* Cargo feature, **not** the downstream user's. It is
@@ -348,40 +371,20 @@ pub(crate) fn struct_derive_attrs(
     has_tmpl_fields: bool,
     is_eq_and_hash: bool,
 ) -> proc_macro2::TokenStream {
-    let cp = crate_path();
     let use_serde = cfg!(feature = "serde") && !has_tmpl_fields;
     match (use_serde, is_eq_and_hash) {
         (true, true) => quote! {
-            #[derive(Debug, Clone, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize, #cp::__private::TypedBuilder)]
-            #[builder(crate_module_path = #cp::__private::typed_builder)]
+            #[derive(Debug, Clone, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize)]
         },
         (true, false) => quote! {
-            #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize, #cp::__private::TypedBuilder)]
-            #[builder(crate_module_path = #cp::__private::typed_builder)]
+            #[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
         },
         (false, true) => quote! {
-            #[derive(Debug, Clone, PartialEq, Eq, Hash, #cp::__private::TypedBuilder)]
-            #[builder(crate_module_path = #cp::__private::typed_builder)]
+            #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         },
         (false, false) => quote! {
-            #[derive(Debug, Clone, PartialEq, #cp::__private::TypedBuilder)]
-            #[builder(crate_module_path = #cp::__private::typed_builder)]
+            #[derive(Debug, Clone, PartialEq)]
         },
-    }
-}
-
-/// Generate field-level builder attributes based on the variable type.
-///
-/// - `String` fields get `#[builder(setter(into))]` for ergonomic `"str".into()`.
-/// - `Vec<…>` fields get `#[builder(default)]` so they default to empty.
-/// - All other fields have no special builder attributes.
-pub(crate) fn builder_field_attrs(var_type: &md_tmpl_core::VarType) -> proc_macro2::TokenStream {
-    use md_tmpl_core::VarType;
-    match var_type {
-        VarType::Str => quote! { #[builder(setter(into))] },
-        VarType::List(_) => quote! { #[builder(default, setter(into))] },
-        VarType::Enum(_) if var_type.is_option() => quote! { #[builder(default)] },
-        _ => quote! {},
     }
 }
 
@@ -410,8 +413,15 @@ pub(crate) fn var_type_to_rust_with_alias(
 
     match var_type {
         VarType::Str => (quote! { String }, simple_setter("as_str()")),
-        VarType::Int => (quote! { i64 }, simple_setter("")),
-        VarType::Float => (quote! { f64 }, simple_setter("")),
+        VarType::Int | VarType::IntRange(_) => (quote! { i64 }, simple_setter("")),
+        VarType::IntEnum(values) => typed_int_enum_codegen(
+            values,
+            parent_struct,
+            field_name,
+            sub_structs,
+            alias_override,
+        ),
+        VarType::Float | VarType::FloatRange(_) => (quote! { f64 }, simple_setter("")),
         VarType::Bool => (quote! { bool }, simple_setter("")),
         VarType::List(fields) if !fields.is_empty() => {
             if fields.len() == 1 && fields[0].name.is_empty() {
@@ -507,7 +517,12 @@ fn scalar_list_codegen(
     let cp2 = cp.clone();
     let is_copy_scalar = matches!(
         inner_var_type,
-        VarType::Int | VarType::Float | VarType::Bool
+        VarType::Int
+            | VarType::IntRange(_)
+            | VarType::IntEnum(_)
+            | VarType::Float
+            | VarType::FloatRange(_)
+            | VarType::Bool
     );
     let is_string = matches!(inner_var_type, VarType::Str);
     (

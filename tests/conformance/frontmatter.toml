@@ -264,3 +264,41 @@ params:
 ---
 no reference here'''
 expect = { kind = "default", defaults = { unused = "x" } }
+
+[[cases]]
+name = "int_range_and_const_expr_render"
+note = "numeric range constraints and checked const expressions work across all backends"
+source = '''
+---
+consts:
+  - STEP = int := 2 + 3
+
+params:
+  - n = int(1..=20) := STEP * 2
+  - rate = float(0.0..=1.0) := 0.5
+---
+{{ n }}:{{ rate }}'''
+params = {}
+expect = { kind = "render", output = "10:0.5" }
+
+[[cases]]
+name = "int_enum_match_and_assert_render"
+note = "closed-domain int enum, {% assert %}, inline arithmetic, and test-matrix work across all backends"
+source = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+  - lanes = int(1..=4) := 2
+
+test-defaults:
+  - lanes = 2
+
+test-matrix:
+  - { bits = 8 }
+  - { bits = 32, lanes = 4 }
+---
+> {% assert bits * lanes >= 16 : "too small" %}
+
+> {% match bits %}{% case 8 %}u8{% case 16 %}u16{% case 32 %}u32{% /match %}x{{ lanes }}'''
+params = { bits = 16, lanes = 3 }
+expect = { kind = "render", output = "u16x3" }

@@ -39,14 +39,8 @@ mod value;
 pub mod __private {
     pub use alloc::{borrow::Cow, boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 
-    /// Re-export of the `typed_builder` crate and its derive so generated param
-    /// structs get a builder without the downstream crate depending on it
-    /// directly. Generated structs derive `#crate::__private::TypedBuilder` and
-    /// set `#[builder(crate_module_path = #crate::__private::typed_builder)]` so
-    /// the derive's internal references resolve through this re-export.
-    pub use ::typed_builder;
-    pub use ::typed_builder::TypedBuilder;
     pub use hashbrown::HashMap;
+    pub use tmpl_core;
 
     pub use crate::{
         compat::LazyLock,
@@ -58,20 +52,13 @@ pub mod __private {
         template::{analysis::inject_enum_type_constants, run_static_analysis},
     };
 
-    /// FNV-1a hash over raw bytes.
+    /// FNV-1a hash over raw bytes (delegated to `tmpl-core`).
     ///
     /// Deterministic and stable across Rust versions (unlike
-    /// `DefaultHasher`).  Not suitable for cryptographic use.
+    /// `DefaultHasher`). Not suitable for cryptographic use.
     #[must_use]
-    pub fn fnv1a_hash(data: &[u8]) -> u64 {
-        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-        const FNV_PRIME: u64 = 0x0100_0000_01b3;
-        let mut hash = FNV_OFFSET;
-        for &byte in data {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
-        hash
+    pub const fn fnv1a_hash(data: &[u8]) -> u64 {
+        tmpl_core::hash::fnv1a_64(data)
     }
 
     /// Copy-able static scalar representation for compile-time constant promotion to `.rodata`.
@@ -215,6 +202,7 @@ pub use serde_support::{DeError, SerError, from_value, to_value};
 #[cfg(feature = "std")]
 pub use template::load_template;
 pub use template::{CompileOptions, PrecompiledTemplateData, Template};
+pub use tmpl_core::constraint::{FloatRange, IntRange};
 pub use types::{
     BUILTIN_TYPE_NAMES, SanitizeSpec, TypeCheckError, VarDecl, VarType, VariantDecl, to_pascal_case,
 };

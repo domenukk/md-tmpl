@@ -126,6 +126,9 @@ char *pt_template_render_cached(const PtTemplate *tmpl, const PtContext *ctx,
 /* ---- Template metadata -------------------------------------------------- */
 
 uint64_t pt_template_source_hash(const PtTemplate *tmpl);
+size_t pt_template_test_matrix_len(const PtTemplate *tmpl);
+char *pt_template_render_test_point(const PtTemplate *tmpl, size_t index,
+                                    char **out_err);
 /* Name/description from frontmatter; NULL if absent (caller frees non-NULL). */
 char *pt_template_name(const PtTemplate *tmpl);
 char *pt_template_description(const PtTemplate *tmpl);

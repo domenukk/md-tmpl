@@ -17,7 +17,10 @@ import {
   TYPE_BOOL,
   TYPE_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_INT,
+  TYPE_INT_ENUM,
+  TYPE_INT_RANGE,
   TYPE_LIST,
   TYPE_OPTION,
   TYPE_SCALAR_LIST,
@@ -89,12 +92,30 @@ function isQualifiedEnumVariantContext(
   return false;
 }
 
+function resolveTypeAliasForDefault(
+  vt: VarType,
+  typeAliases?: ReadonlyMap<string, VarType>,
+): VarType {
+  if (!typeAliases) return vt;
+  let cur = vt;
+  const seen = new Set<string>();
+  while (cur.kind === TYPE_ALIAS) {
+    if (seen.has(cur.name)) break;
+    seen.add(cur.name);
+    const next = typeAliases.get(cur.name);
+    if (!next) break;
+    cur = next;
+  }
+  return cur;
+}
+
 export function parseParamDecl(
   raw: string,
   constValues?: ReadonlyMap<string, Value>,
   sectionOrIsConstant: DeclSection | boolean = false,
   typeAliasSanitize?: TypeAliasSanitize,
   loc?: VarDecl["loc"],
+  typeAliases?: ReadonlyMap<string, VarType>,
 ): VarDecl {
   return parseParamDeclDeferred(
     raw,
@@ -102,6 +123,7 @@ export function parseParamDecl(
     sectionOrIsConstant,
     typeAliasSanitize,
     loc,
+    typeAliases,
   )[0];
 }
 
@@ -111,6 +133,7 @@ export function parseParamDeclDeferred(
   sectionOrIsConstant: DeclSection | boolean = false,
   typeAliasSanitize?: TypeAliasSanitize,
   loc?: VarDecl["loc"],
+  typeAliases?: ReadonlyMap<string, VarType>,
 ): [
   VarDecl,
   { text: string; varType: VarType } | undefined,
@@ -172,6 +195,8 @@ export function parseParamDeclDeferred(
   }
   const trimmedDefault = cleanedDefaultLit.trim();
 
+  const resolvedForDefault = resolveTypeAliasForDefault(varType, typeAliases);
+
   if (/^[a-zA-Z_]\w*\.[A-Z_]\w*$/.test(trimmedDefault)) {
     if (isQualifiedEnumVariantContext(varType, trimmedDefault)) {
       const suffix = trimmedDefault
@@ -186,7 +211,7 @@ export function parseParamDeclDeferred(
     try {
       const defaultValue = parseLiteralOrConst(
         trimmedDefault,
-        varType,
+        resolvedForDefault,
         constValues,
       );
       return [
@@ -207,7 +232,7 @@ export function parseParamDeclDeferred(
       }
       return [
         { name, varType, loc, trustedPaths, explicitUntrustedPaths },
-        { text: trimmedDefault, varType },
+        { text: trimmedDefault, varType: resolvedForDefault },
         relSpecs,
       ];
     }
@@ -215,7 +240,7 @@ export function parseParamDeclDeferred(
 
   const defaultValue = parseLiteralOrConst(
     trimmedDefault,
-    varType,
+    resolvedForDefault,
     constValues,
   );
   return [
@@ -248,7 +273,10 @@ export function assertKnownTypeRefs(
     case TYPE_STR:
     case TYPE_BOOL:
     case TYPE_INT:
+    case TYPE_INT_RANGE:
+    case TYPE_INT_ENUM:
     case TYPE_FLOAT:
+    case TYPE_FLOAT_RANGE:
     case TYPE_UNTYPED_LIST:
       return;
     case TYPE_ALIAS: {
@@ -311,8 +339,9 @@ export function parseConstDecl(
   raw: string,
   constValues?: ReadonlyMap<string, Value>,
   loc?: VarDecl["loc"],
+  typeAliases?: ReadonlyMap<string, VarType>,
 ): VarDecl {
-  return parseParamDecl(raw, constValues, "const", undefined, loc);
+  return parseParamDecl(raw, constValues, "const", undefined, loc, typeAliases);
 }
 
 /** Parse `NAME = type [:= value]` for `env:` declarations (trusted by default, honoring explicit `untrusted` / `| sanitize`). */
@@ -321,6 +350,7 @@ export function parseEnvDeclDeferred(
   constValues?: ReadonlyMap<string, Value>,
   typeAliasSanitize?: TypeAliasSanitize,
   loc?: VarDecl["loc"],
+  typeAliases?: ReadonlyMap<string, VarType>,
 ): [VarDecl, Map<string, SanitizeSpec>] {
   const [decl, , relSpecs] = parseParamDeclDeferred(
     raw,
@@ -328,6 +358,7 @@ export function parseEnvDeclDeferred(
     "env",
     typeAliasSanitize,
     loc,
+    typeAliases,
   );
   return [decl, relSpecs];
 }

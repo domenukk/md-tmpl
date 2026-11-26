@@ -78,6 +78,7 @@ const FEATURE_E2E_FIXTURES: &[SharedFixture] = &[
     shared_fixture!("feature_e2e_tests/boolean_expressions.toml"),
     shared_fixture!("feature_e2e_tests/builtins_loops_raw_string_match.toml"),
     shared_fixture!("feature_e2e_tests/compile_time_type_errors.toml"),
+    shared_fixture!("feature_e2e_tests/constraints_assert_arith_matrix.toml"),
     shared_fixture!("feature_e2e_tests/diagnostic_parity.toml"),
     shared_fixture!("feature_e2e_tests/enums.toml"),
     shared_fixture!("feature_e2e_tests/error_line_numbers.toml"),

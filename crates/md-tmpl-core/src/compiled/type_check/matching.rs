@@ -63,7 +63,17 @@ pub(super) fn validate_match(
         Some(VarType::Option(ref inner)) => {
             validate_option_match_arms(expr, inner, arms, env, errors, visited);
         }
-        Some(VarType::Str | VarType::Int | VarType::Bool | VarType::Float) => {
+        Some(VarType::IntEnum(ref values)) => {
+            validate_int_enum_match_arms(expr, values, arms, env, errors, visited);
+        }
+        Some(
+            VarType::Str
+            | VarType::Int
+            | VarType::IntRange(_)
+            | VarType::Bool
+            | VarType::Float
+            | VarType::FloatRange(_),
+        ) => {
             validate_scalar_match_arms(
                 expr,
                 expr_type.as_ref().unwrap(),
@@ -154,7 +164,78 @@ fn validate_option_match_arms(
     check_exhaustiveness(expr, &option_variants, arms, has_default, errors);
 }
 
-/// Validate match arms for scalar types (str, int, bool, float).
+/// Validate match arms for `int enum(v1, v2, ...)` with full domain & exhaustiveness checking.
+fn validate_int_enum_match_arms(
+    expr: &CompiledPath,
+    declared: &[i64],
+    arms: &[MatchArm],
+    env: &mut TypeEnv<'_>,
+    errors: &mut Vec<String>,
+    visited: &mut HashSet<String>,
+) {
+    use alloc::string::ToString;
+
+    let mut has_default = false;
+    let mut covered: HashSet<i64> = HashSet::new();
+    let domain_str = declared
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    for arm in arms {
+        for v in &arm.variants {
+            let label = v.as_ref();
+            if label == crate::consts::MATCH_DEFAULT {
+                if arm.guard.is_none() {
+                    has_default = true;
+                }
+                continue;
+            }
+            let Ok(n) = label.parse::<i64>() else {
+                errors.push(format!(
+                    "match on '{}': invalid integer enum variant '{label}' (declared values: {domain_str})",
+                    expr.as_str()
+                ));
+                continue;
+            };
+            if !declared.contains(&n) {
+                errors.push(format!(
+                    "match on '{}': unknown integer enum variant '{n}' (declared values: {domain_str})",
+                    expr.as_str()
+                ));
+                continue;
+            }
+            if arm.guard.is_none() && !covered.insert(n) {
+                errors.push(format!(
+                    "match on '{}': duplicate case arm for integer variant '{n}'",
+                    expr.as_str()
+                ));
+            }
+        }
+        if let Some(ref guard) = arm.guard {
+            validate_condition(guard, env, errors);
+        }
+        walk_segments(&arm.body, env, errors, visited);
+    }
+
+    if !has_default {
+        let missing: Vec<String> = declared
+            .iter()
+            .filter(|v| !covered.contains(*v))
+            .map(ToString::to_string)
+            .collect();
+        if !missing.is_empty() {
+            errors.push(format!(
+                "non-exhaustive match on '{}': missing integer variant(s): {}",
+                expr.as_str(),
+                missing.join(", ")
+            ));
+        }
+    }
+}
+
+/// Validate match arms for scalar types (str, int, int range, bool, float, float range).
 ///
 /// Each label is validated against the expression's scalar type.
 fn validate_scalar_match_arms(
@@ -167,9 +248,9 @@ fn validate_scalar_match_arms(
 ) {
     let type_name = match var_type {
         VarType::Str => crate::consts::TYPE_STR,
-        VarType::Int => crate::consts::TYPE_INT,
+        VarType::Int | VarType::IntRange(_) => crate::consts::TYPE_INT,
         VarType::Bool => crate::consts::TYPE_BOOL,
-        VarType::Float => crate::consts::TYPE_FLOAT,
+        VarType::Float | VarType::FloatRange(_) => crate::consts::TYPE_FLOAT,
         _ => unreachable!(),
     };
     for arm in arms {
@@ -179,6 +260,15 @@ fn validate_scalar_match_arms(
                 continue;
             }
             validate_scalar_case_label(expr, type_name, label, errors);
+            if let VarType::IntRange(range) = var_type
+                && let Ok(n) = label.parse::<i64>()
+                && !range.contains(n)
+            {
+                errors.push(format!(
+                    "match on '{}': case label '{n}' is outside declared range int({range})",
+                    expr.as_str()
+                ));
+            }
         }
         if let Some(ref guard) = arm.guard {
             validate_condition(guard, env, errors);

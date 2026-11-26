@@ -95,6 +95,8 @@ tmpl.consts(): object
 tmpl.importedConsts(): object
 tmpl.declarations(): [string, string][]
 tmpl.sourceHash(): number
+tmpl.testMatrixLen(): number
+tmpl.renderTestPoint(index: number): string
 tmpl.validateDeclarationsAgainst(expected: [string, string][]): void
 tmpl.validateAgainstTemplate(expected: Template): void
 ```
@@ -137,16 +139,19 @@ try {
 }
 ```
 
-| `kind`                 | Payload properties           |
-| ---------------------- | ---------------------------- |
-| `syntax`               | `line`, `snippet`            |
-| `undefined_variable`   | `variable`                   |
-| `missing_params`       | `missing`                    |
-| `extra_params`         | `extra`                      |
-| `type_mismatch`        | `path`, `expected`, `actual` |
-| `unknown_filter`       | `filter`                     |
-| `include_not_found`    | `include`                    |
-| `declarations_mutated` | `details`                    |
+| `kind`                 | Payload properties              |
+| ---------------------- | ------------------------------- |
+| `syntax`               | `line`, `snippet`               |
+| `undefined_variable`   | `variable`                      |
+| `missing_params`       | `missing`                       |
+| `extra_params`         | `extra`                         |
+| `type_mismatch`        | `path`, `expected`, `actual`    |
+| `unknown_filter`       | `filter`                        |
+| `include_not_found`    | `include`                       |
+| `declarations_mutated` | `details`                       |
+| `panic`                | `message`                       |
+| `assertion_failed`     | `condition`, `assertionMessage` |
+| `arithmetic_error`     | `details`                       |
 
 ## Serialization Tiers
 

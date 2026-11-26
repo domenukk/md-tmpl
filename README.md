@@ -81,7 +81,8 @@ Templates can also be loaded and validated at runtime for dynamic or hot-reload 
 
 | Feature                        | Description                                                                                                                                                                                                                                                         |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Typed parameters**           | `str` (untrusted by default), `trusted str`, `int`, `float`, `bool`, `list(…)`, `struct(…)`, `enum(…)`, `option(…)`, `tmpl(…)`                                                                                                                                      |
+| **Typed parameters**           | `str` (untrusted by default), `trusted str`, `int`, `int(lo..=hi)`, `int enum(...)`, `float`, `float(lo..=hi)`, `bool`, `list(…)`, `struct(…)`, `enum(…)`, `option(…)`, `tmpl(…)`                                                                                   |
+| **Compile-time verification**  | Checked const/condition arithmetic, `{% assert COND : "msg" %}` with `has()` narrowing, frontmatter `test-defaults:` / `test-matrix:`, and finite-domain unreachable-branch analysis                                                                                |
 | **Prompt-injection hardening** | `str` values are sanitized wherever they are emitted (control tokens, invisible characters, enclosing-tag breakouts); trust follows the value through includes; `trusted str` and `unsafe_trust(…)` opt out explicitly; `sanitize` / `quarantine` filters           |
 | **Type aliases**               | `types:` defines reusable named types                                                                                                                                                                                                                               |
 | **Cross-template imports**     | `imports:` pulls types via dotted paths (`stem.TypeName`)                                                                                                                                                                                                           |
@@ -145,7 +146,7 @@ See the language-specific READMEs or the [benchmarks suite](benchmarks/README.md
 
 Native packages across Rust, Python, Go, TypeScript, and WebAssembly:
 
-- **[Rust](crates/md-tmpl/README.md)** — Reusable-buffer rendering (`render_into` writes into your own `String`), build-time validation via proc macros (`include_template!`), `TypedBuilder` & `serde` integration, `ctx!` macro, caching, and hot-reload.
+- **[Rust](crates/md-tmpl/README.md)** — Reusable-buffer rendering (`render_into` writes into your own `String`), build-time validation via proc macros (`include_template!`), built-in zero-dependency typestate builders & `serde` integration, `ctx!` macro, caching, and hot-reload (backed by the shared `#![no_std]` `tmpl-core` foundation).
 - **[Python](crates/md-tmpl-python/README.md)** — 3–7× faster than Jinja2 for rendering (30–60× faster on cold parse). Auto-generated dataclasses, mypy/pyright static typing stubs, native Python 3.10+ structural pattern matching (`match`/`case`), and direct import hooks (`from prompts.review import CodeReview`).
 - **[Go](go/md_tmpl/README.md)** — Up to 5–6× faster than standard `text/template` on medium and large templates. Native Rust FFI engine, idiomatic struct tag mapping (`json:"field"`), map rendering, and static enum typing via `TaggedVariant`.
 - **[TypeScript](crates/md-tmpl-typescript/README.md)** — 2–8× faster than Handlebars and 1.3–6× faster than Mustache on pre-parsed rendering (with full runtime schema validation). Build-time TypeScript type generation (`generateTypesFromFile`), generic `TypedTemplate<P>` contracts, type-safe enum constructors (`defineVariants`), and exhaustive pattern matching (`match`).
@@ -159,7 +160,7 @@ diagnostics.
 
 ## Packages
 
-- **Rust**: <https://crates.io/crates/md-tmpl> (and <https://crates.io/crates/md-tmpl-macros>)
+- **Rust**: <https://crates.io/crates/md-tmpl> (plus <https://crates.io/crates/tmpl-core>, <https://crates.io/crates/md-tmpl-core>, and <https://crates.io/crates/md-tmpl-macros>)
 - **Python**: <https://pypi.org/project/md-tmpl/>
 - **Go**: <https://github.com/domenukk/md-tmpl>
 - **TypeScript**: <https://www.npmjs.com/package/md-tmpl>

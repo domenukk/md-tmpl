@@ -48,6 +48,11 @@ export enum TokKind {
   Gt = ">",
   In = "in",
   Pipe = "|",
+  Plus = "+",
+  Minus = "-",
+  Star = "*",
+  Slash = "/",
+  Percent = "%",
   Match = "match",
   Case = "case",
 
@@ -136,6 +141,22 @@ export function tokenizeCondition(input: string): Token[] {
       tokens.push({ kind: TokKind.RParen, value: PAREN_CLOSE });
       i++;
       continue;
+    } else if (code === 43 /* '+' */) {
+      tokens.push({ kind: TokKind.Plus, value: "+" });
+      i++;
+      continue;
+    } else if (code === 42 /* '*' */) {
+      tokens.push({ kind: TokKind.Star, value: "*" });
+      i++;
+      continue;
+    } else if (code === 47 /* '/' */) {
+      tokens.push({ kind: TokKind.Slash, value: "/" });
+      i++;
+      continue;
+    } else if (code === 37 /* '%' */) {
+      tokens.push({ kind: TokKind.Percent, value: "%" });
+      i++;
+      continue;
     }
 
     // String literals (possibly followed by `| filter` pipes)
@@ -193,6 +214,21 @@ export function tokenizeCondition(input: string): Token[] {
         value: input.slice(i, pipedEnd),
       });
       i = pipedEnd;
+      continue;
+    }
+
+    // Binary subtraction or unary `-` before ident / `(`.
+    // Require whitespace or an operator/`(` before `-` so unspaced `10-2` is rejected (Rust parity).
+    if (code === 45 /* '-' */) {
+      const prevChar = i > 0 ? input.charCodeAt(i - 1) : 32;
+      const prevIsNumEnd = prevChar >= 48 && prevChar <= 57;
+      if (prevIsNumEnd) {
+        throw new TemplateSyntaxError(
+          `unexpected '-' immediately after number in condition '${input}' — add spaces around binary '-'`,
+        );
+      }
+      tokens.push({ kind: TokKind.Minus, value: "-" });
+      i++;
       continue;
     }
 

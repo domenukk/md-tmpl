@@ -12,7 +12,7 @@ use alloc::{
 };
 
 use super::{
-    params::{find_char_at_depth_zero, parse_type_annotation, split_at_depth_zero},
+    params::{find_char_at_depth_zero, parse_type_annotation},
     sanitize_decl::{
         TrustMode, expand_explicit_untrusted_on_type, extract_type_sanitize_specs_with_aliases,
         validate_sanitize_specs_on_type,
@@ -132,27 +132,7 @@ pub(crate) fn parse_types_value_with_sanitize(
 /// Type entries use `=` as separator between name and type,
 /// so we split on commas at depth 0.
 fn split_type_entries(input: &str) -> Vec<String> {
-    // Handle block format with `- ` markers.
-    if input.contains(" - ") || input.starts_with("- ") {
-        let mut result = Vec::new();
-        for part in input.split(" - ") {
-            let part = part
-                .trim()
-                .strip_prefix(crate::consts::TRIM_MARKER)
-                .unwrap_or(part)
-                .trim();
-            if !part.is_empty() {
-                result.push(part.to_string());
-            }
-        }
-        return result;
-    }
-
-    // Inline format: split on commas at depth 0.
-    split_at_depth_zero(input)
-        .into_iter()
-        .map(ToString::to_string)
-        .collect()
+    super::params::split_section_items(input)
 }
 
 #[cfg(test)]

@@ -17,6 +17,8 @@ extern char *pt_template_render_flexbuffers(const void *tmpl, const uint8_t *dat
 
 // Template metadata.
 extern uint64_t pt_template_source_hash(const void *tmpl);
+extern size_t pt_template_test_matrix_len(const void *tmpl);
+extern char *pt_template_render_test_point(const void *tmpl, size_t index, char **out_err);
 extern char *pt_template_name(const void *tmpl);
 extern char *pt_template_description(const void *tmpl);
 extern char *pt_template_body(const void *tmpl);
@@ -284,6 +286,48 @@ func (t *Template) SourceHash() uint64 {
 	return h
 }
 
+// TestMatrixLen returns the number of compile-time verified test-matrix / test-defaults points.
+func (t *Template) TestMatrixLen() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.ptr == nil {
+		return 0
+	}
+	n := int(C.pt_template_test_matrix_len(t.ptr))
+	runtime.KeepAlive(t)
+	return n
+}
+
+// RenderTestPoint renders the index-th verification point declared in frontmatter.
+func (t *Template) RenderTestPoint(index int) (string, error) {
+	if t == nil {
+		return "", ErrClosed
+	}
+	if index < 0 {
+		return "", &TemplateError{Kind: KindSyntax, Message: fmt.Sprintf("test matrix index %d out of bounds", index)}
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.ptr == nil {
+		return "", ErrClosed
+	}
+	var cErr *C.char
+	cOut := C.pt_template_render_test_point(t.ptr, C.size_t(index), &cErr)
+	runtime.KeepAlive(t)
+	if cErr != nil {
+		return "", freeError(cErr)
+	}
+	if cOut == nil {
+		return "", errors.New("md_tmpl: render_test_point returned null without error")
+	}
+	out := C.GoString(cOut)
+	C.pt_free_string(cOut)
+	return out, nil
+}
+
 // Body returns the template body text after frontmatter stripping.
 func (t *Template) Body() string {
 	if t == nil {
@@ -540,15 +584,24 @@ func (t *Template) ValidateAgainstTemplate(expected *Template) error {
 	if t == nil || expected == nil {
 		return ErrClosed
 	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	if t.ptr == nil {
-		return ErrClosed
-	}
-	expected.mu.RLock()
-	defer expected.mu.RUnlock()
-	if expected.ptr == nil {
-		return ErrClosed
+	if t == expected {
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+		if t.ptr == nil {
+			return ErrClosed
+		}
+	} else {
+		first, second := t, expected
+		if uintptr(unsafe.Pointer(first)) > uintptr(unsafe.Pointer(second)) {
+			first, second = second, first
+		}
+		first.mu.RLock()
+		defer first.mu.RUnlock()
+		second.mu.RLock()
+		defer second.mu.RUnlock()
+		if t.ptr == nil || expected.ptr == nil {
+			return ErrClosed
+		}
 	}
 	errPtr := C.pt_template_validate_against_template(t.ptr, expected.ptr)
 	runtime.KeepAlive(t)

@@ -88,10 +88,12 @@ from md_tmpl._md_tmpl import (
     unsanitize_block,
 )
 from md_tmpl._exceptions import (
+    AssertionFailedError,
     DeclarationsMutatedError,
     ExtraParamsError,
     IncludeNotFoundError,
     MissingParamsError,
+    TemplateArithmeticError,
     TemplateError,
     TemplatePanicError,
     TemplateSyntaxError,
@@ -149,7 +151,7 @@ def generate_types_source(path: str | os.PathLike[str]) -> str:
         from md_tmpl import generate_types_source
 
         source = generate_types_source("prompts/review.tmpl.md")
-        with open("review_types.py", "w") as f:
+        with open("review_types.py", "w", encoding="utf-8") as f:
             f.write(source)
     """
     return _generate_python_source(os.fspath(path))
@@ -182,6 +184,7 @@ __all__ = [
     "DEFAULT_QUARANTINE_TAG",
     "DEFAULT_SANITIZE_NOTICE",
     "DEFAULT_SANITIZE_TAG",
+    "AssertionFailedError",
     "DeclarationsMutatedError",
     "ExtraParamsError",
     "IncludeNotFoundError",
@@ -189,6 +192,7 @@ __all__ = [
     "ROLE_TOKEN_DELIMITERS",
     "TOKEN_DELIMITERS",
     "Template",
+    "TemplateArithmeticError",
     "TemplateCache",
     "TemplateError",
     "TemplatePanicError",

@@ -86,6 +86,8 @@ fn js_error(e: &md_tmpl::TemplateError) -> JsValue {
         ("filter", d.filter),
         ("include", d.include),
         ("details", d.details),
+        ("condition", d.condition),
+        ("assertionMessage", d.message),
     ];
     for (key, value) in strings {
         if let Some(value) = value {
@@ -115,6 +117,8 @@ export type MdTmplErrorKind =
   | "declarations_mutated"
   | "extra_params"
   | "panic"
+  | "assertion_failed"
+  | "arithmetic_error"
   | "";
 
 /**
@@ -143,8 +147,12 @@ export interface MdTmplError extends Error {
   readonly filter?: string;
   /** `include_not_found`: the include path that could not be resolved. */
   readonly include?: string;
-  /** `declarations_mutated`: description of what changed. */
+  /** `declarations_mutated` / `arithmetic_error`: detail message. */
   readonly details?: string;
+  /** `assertion_failed`: failing condition expression. */
+  readonly condition?: string;
+  /** `assertion_failed`: rendered assertion message. */
+  readonly assertionMessage?: string;
 }
 
 /** Type guard for errors thrown by this package. */
@@ -368,6 +376,25 @@ impl Template {
     #[must_use]
     pub fn description(&self) -> Option<String> {
         self.inner.description().map(str::to_owned)
+    }
+
+    /// Return the number of compile-time verified `test-matrix:` / `test-defaults:` points.
+    #[wasm_bindgen(js_name = testMatrixLen)]
+    #[must_use]
+    pub fn test_matrix_len(&self) -> usize {
+        self.inner.test_matrix_len()
+    }
+
+    /// Render the `index`-th verification point declared in frontmatter.
+    ///
+    /// # Errors
+    ///
+    /// Throws a JS `Error` if `index` is out of bounds or rendering fails.
+    #[wasm_bindgen(js_name = renderTestPoint)]
+    pub fn render_test_point(&self, index: usize) -> Result<String, JsValue> {
+        self.inner
+            .render_test_point(index)
+            .map_err(|e| js_error(&e))
     }
 
     /// Return default values for all parameters that declare them.

@@ -406,6 +406,18 @@ impl PyTemplate {
             .map_err(|e| crate::errors::template_error_to_py(&e))
     }
 
+    /// Return the number of compile-time verified ``test-matrix:`` / ``test-defaults:`` points.
+    fn test_matrix_len(&self) -> usize {
+        self.inner.test_matrix_len()
+    }
+
+    /// Render the ``index``-th verification point declared in frontmatter.
+    fn render_test_point(&self, index: usize) -> PyResult<String> {
+        self.inner
+            .render_test_point(index)
+            .map_err(|e| crate::errors::template_error_to_py(&e))
+    }
+
     /// Return the declared parameter names and their types.
     ///
     /// Returns:

@@ -142,12 +142,14 @@ pub(super) fn resolve_operand_type<'a>(
         ConditionOperand::Len(_) | ConditionOperand::Idx(_) => Some(&INT_TYPE),
         // has() always returns a boolean.
         ConditionOperand::Has(_) => Some(&BOOL_TYPE),
-        // kinds() returns a list of strings; fall back to None for type checking.
-        // Literals and interpolated strings also have no declared type.
+        // Arithmetic, literals, interpolated strings, kinds(), and filtered operands are
+        // typed via `resolve_operand_vartype`.
         ConditionOperand::Literal(_)
         | ConditionOperand::InterpolatedStr(_)
         | ConditionOperand::Kinds(_)
-        | ConditionOperand::Filtered { .. } => None,
+        | ConditionOperand::Filtered { .. }
+        | ConditionOperand::Neg(_)
+        | ConditionOperand::BinOp { .. } => None,
     }
 }
 
@@ -155,7 +157,10 @@ pub(super) fn operand_to_str(operand: &ConditionOperand) -> &str {
     match operand {
         ConditionOperand::Literal(_) => "literal",
         ConditionOperand::InterpolatedStr(_) => "interpolated string",
-        ConditionOperand::Filtered { base, .. } => operand_to_str(base),
+        ConditionOperand::Filtered { base, .. } | ConditionOperand::Neg(base) => {
+            operand_to_str(base)
+        }
+        ConditionOperand::BinOp { left, .. } => operand_to_str(left),
         ConditionOperand::Path { path, .. }
         | ConditionOperand::Len(path)
         | ConditionOperand::Kind(path)
@@ -174,6 +179,20 @@ pub(super) fn validate_operand(
         ConditionOperand::Literal(_)
         | ConditionOperand::Idx(_)
         | ConditionOperand::InterpolatedStr(_) => {}
+        ConditionOperand::Neg(inner) => {
+            validate_operand(inner, env, errors);
+            if let Some(ty) = super::type_check::conditions::resolve_operand_vartype(inner, env)
+                && !ty.is_numeric()
+            {
+                errors.push(format!(
+                    "unary '-' requires int or float, got {ty} on '{}'",
+                    operand_to_str(inner)
+                ));
+            }
+        }
+        ConditionOperand::BinOp { op, left, right } => {
+            validate_binop_operand(*op, left, right, env, errors);
+        }
         ConditionOperand::Filtered { base, filters } => {
             validate_operand(base, env, errors);
             if filters
@@ -252,5 +271,42 @@ pub(super) fn validate_operand(
                 }
             }
         }
+    }
+}
+
+fn validate_binop_operand(
+    op: tmpl_core::expr::ArithOp,
+    left: &ConditionOperand,
+    right: &ConditionOperand,
+    env: &TypeEnv<'_>,
+    errors: &mut Vec<String>,
+) {
+    validate_operand(left, env, errors);
+    validate_operand(right, env, errors);
+    let l_ty = super::type_check::conditions::resolve_operand_vartype(left, env);
+    let r_ty = super::type_check::conditions::resolve_operand_vartype(right, env);
+    if let Some(ref ty) = l_ty
+        && !ty.is_numeric()
+    {
+        errors.push(format!(
+            "arithmetic operator '{}' requires numeric left operand, got {ty}",
+            op.symbol()
+        ));
+    }
+    if let Some(ref ty) = r_ty
+        && !ty.is_numeric()
+    {
+        errors.push(format!(
+            "arithmetic operator '{}' requires numeric right operand, got {ty}",
+            op.symbol()
+        ));
+    }
+    if op == tmpl_core::expr::ArithOp::Rem
+        && (l_ty.as_ref().is_some_and(VarType::is_float_like)
+            || r_ty.as_ref().is_some_and(VarType::is_float_like))
+    {
+        errors.push(String::from(
+            "modulo '%' is only valid on integers, not floats",
+        ));
     }
 }

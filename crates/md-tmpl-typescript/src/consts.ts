@@ -7,7 +7,10 @@
 export const TYPE_STR = "str";
 export const TYPE_BOOL = "bool";
 export const TYPE_INT = "int";
+export const TYPE_INT_RANGE = "int_range";
+export const TYPE_INT_ENUM = "int_enum";
 export const TYPE_FLOAT = "float";
+export const TYPE_FLOAT_RANGE = "float_range";
 export const TYPE_LIST = "list";
 export const TYPE_STRUCT = "struct";
 export const TYPE_ENUM = "enum";
@@ -29,6 +32,7 @@ export const NODE_RAW = "raw";
 export const NODE_INCLUDE = "include";
 export const NODE_TMPL = "tmpl";
 export const NODE_PANIC = "panic";
+export const NODE_ASSERT = "assert";
 export const NODE_CASE = "case";
 export const NODE_WITH = "with";
 export const NODE_ELIF = "elif";
@@ -52,6 +56,26 @@ export const PATH_PREFIX_CUR = "./";
 export const PATH_PREFIX_PARENT = "../";
 export const PATH_PREFIX_CUR_WIN = ".\\";
 export const PATH_PREFIX_PARENT_WIN = "..\\";
+export const PATH_PREFIX_UNC = "\\\\";
+export const STR_NEWLINE = "\n";
+export const STR_CRLF = "\r\n";
+
+/**
+ * Normalize CRLF (`\r\n`) line endings to LF (`\n`), returning `source`
+ * without allocating when no `\r\n` sequence is present.
+ */
+export function normalizeLineEndings(source: string): string {
+  return source.includes(STR_CRLF)
+    ? source.replaceAll(STR_CRLF, STR_NEWLINE)
+    : source;
+}
+
+function isWindowsDriveAbs(path: string): boolean {
+  if (path.length < 3) return false;
+  const code = path.charCodeAt(0);
+  const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  return isLetter && path[1] === ":" && (path[2] === "\\" || path[2] === "/");
+}
 
 export function isValidResolvedPath(path: string): boolean {
   return (
@@ -59,7 +83,9 @@ export function isValidResolvedPath(path: string): boolean {
     path.startsWith(PATH_PREFIX_PARENT) ||
     path.startsWith(PATH_PREFIX_CUR_WIN) ||
     path.startsWith(PATH_PREFIX_PARENT_WIN) ||
-    path.startsWith(SLASH)
+    path.startsWith(SLASH) ||
+    path.startsWith(PATH_PREFIX_UNC) ||
+    isWindowsDriveAbs(path)
   );
 }
 
@@ -86,6 +112,8 @@ export const FM_CONSTS_PREFIX = "consts:";
 export const FM_ENV_PREFIX = "env:";
 export const FM_ALLOW_UNUSED_PREFIX = "allow_unused:";
 export const FM_SANITIZE_NOTICE_PREFIX = "sanitize_notice:";
+export const FM_TEST_DEFAULTS_PREFIX = "test-defaults:";
+export const FM_TEST_MATRIX_PREFIX = "test-matrix:";
 export const FM_DELIMITER = "---";
 export const FILTER_SANITIZE = "sanitize";
 export const FILTER_SANITIZE_TOKENS = "sanitize_tokens";
@@ -146,6 +174,7 @@ export const KW_MATCH = "match";
 export const KW_INCLUDE = "include";
 export const KW_TMPL = "tmpl";
 export const KW_PANIC = "panic";
+export const KW_ASSERT = "assert";
 export const KW_ELSE = "else";
 export const KW_CASE = "case";
 export const KW_IN = "in";
@@ -163,6 +192,8 @@ export const TAG_INCLUDE_PREFIX = "include ";
 export const TAG_TMPL_PREFIX = "tmpl ";
 export const TAG_PANIC_PREFIX = "panic ";
 export const TAG_PANIC_PAREN_PREFIX = "panic(";
+export const TAG_ASSERT_PREFIX = "assert ";
+export const TAG_ASSERT_PAREN_PREFIX = "assert(";
 export const TAG_RAW_ASSIGN_PREFIX = "raw=";
 export const TAG_ELIF_PREFIX = "elif ";
 export const TAG_CASE_PREFIX = "case ";

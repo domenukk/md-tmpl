@@ -39,10 +39,7 @@ params:
     const result = t.renderJson(
       JSON.stringify({ name: "Alice", count: 42, score: 9.5, enabled: true }),
     );
-    assert.equal(
-      result,
-      "Alice: count=42, score=9.5, enabled=true",
-    );
+    assert.equal(result, "Alice: count=42, score=9.5, enabled=true");
   });
 
   it("matches render() output exactly", () => {
@@ -277,12 +274,10 @@ params:
 ---
 Hello {{ name }}!`,
     );
-    assert.strictEqual(
-      typeof t.renderAllowingExtraFlexbuffers,
-      "function",
-    );
+    assert.strictEqual(typeof t.renderAllowingExtraFlexbuffers, "function");
     assert.throws(
-      () => t.renderAllowingExtraFlexbuffers(new Uint8Array([0x00, 0x01, 0x02])),
+      () =>
+        t.renderAllowingExtraFlexbuffers(new Uint8Array([0x00, 0x01, 0x02])),
       /flexbuffers/i,
     );
   });

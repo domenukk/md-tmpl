@@ -19,8 +19,10 @@
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::{Instant, SystemTime},
+    time::Instant,
 };
+
+use tmpl_core::stamp::FileStamp;
 
 use crate::{
     compat::HashMap,
@@ -79,8 +81,8 @@ pub(crate) fn hash_source(source: &str) -> u64 {
 struct CacheEntry {
     /// Hash of the raw source (including frontmatter).
     source_hash: u64,
-    /// File modification time at the point the source was read.
-    last_modified: SystemTime,
+    /// Filesystem identity stamp `(mtime, len[, dev, ino])` detecting same-tick atomic saves.
+    stamp: FileStamp,
     /// Last time this entry was accessed (for LRU eviction).
     last_accessed: Instant,
     /// Pre-compiled segment tree.
@@ -97,6 +99,8 @@ struct CacheEntry {
     frontmatter: Frontmatter,
     /// Declared parameter sanitization (block notices resolved).
     declared_sanitize: Arc<compiled::DeclaredSanitize>,
+    /// Pre-merged verification points from `test-defaults:` and `test-matrix:`.
+    test_points: Arc<[Vec<(String, Value)>]>,
 }
 
 /// Internal trait for generic LRU eviction across different cache entry types.
@@ -217,10 +221,10 @@ struct IncludeCacheEntry {
     source_hash: u64,
     /// Hash of the compile-time env values baked into `cached`. Two renders
     /// with different env must not share a cached result, so this participates
-    /// in invalidation alongside `source_hash`/`last_modified`.
+    /// in invalidation alongside `source_hash`/`stamp`.
     env_hash: u64,
-    /// File modification time at the point the source was read.
-    last_modified: SystemTime,
+    /// Filesystem identity stamp `(mtime, len[, dev, ino])` detecting same-tick atomic saves.
+    stamp: FileStamp,
     /// Last time this entry was accessed (for LRU eviction).
     last_accessed: Instant,
     cached: CachedInclude,
@@ -377,6 +381,7 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
             name: entry.frontmatter.name.clone(),
             description: entry.frontmatter.description.clone(),
             declared_sanitize: entry.declared_sanitize.clone(),
+            test_points: entry.test_points.clone(),
         });
         let fm = if need_frontmatter {
             Some(entry.frontmatter.clone())
@@ -386,22 +391,23 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
         (tmpl, fm)
     }
 
-    /// Fast-path mtime lookup on `self.templates`, using a shared read lock when LRU eviction is
+    /// Fast-path stamp lookup on `self.templates`, using a shared read lock when LRU eviction is
     /// disabled (`max_entries.is_none()`) and a write lock when `last_accessed` must be updated.
-    fn lookup_by_mtime(
+    fn lookup_by_stamp(
         &self,
         canonical: &Path,
-        file_mtime: SystemTime,
+        file_stamp: &FileStamp,
         base_dir: Option<&Path>,
         need_frontmatter: bool,
     ) -> Option<(crate::Template, Option<Frontmatter>)> {
+        file_stamp.modified?;
         if self.max_entries.is_none() {
             let cache = self
                 .templates
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = cache.get(canonical)?;
-            if entry.last_modified == file_mtime {
+            if entry.stamp == *file_stamp {
                 return Some(Self::build_template_from_entry(
                     entry,
                     base_dir.map(Path::to_path_buf),
@@ -415,7 +421,7 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = cache.get_mut(canonical)?;
-            if entry.last_modified == file_mtime {
+            if entry.stamp == *file_stamp {
                 entry.last_accessed = Instant::now();
                 return Some(Self::build_template_from_entry(
                     entry,
@@ -427,7 +433,7 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
         }
     }
 
-    /// Shared implementation: stat → mtime check → (read → hash) → cache → compile → store.
+    /// Shared implementation: stat → stamp check → (read → hash) → cache → compile → store.
     ///
     /// When `need_frontmatter` is false, avoids cloning the cached frontmatter.
     fn load_inner(
@@ -436,28 +442,24 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
         need_frontmatter: bool,
     ) -> Result<(crate::Template, Option<Frontmatter>), TemplateError> {
         let canonical = std::fs::canonicalize(path)?;
-        let file_mtime = std::fs::metadata(path)?
-            .modified()
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let file_stamp = FileStamp::capture(&canonical)?;
         let base_dir = path.parent().map(Path::to_path_buf);
 
-        if let Some(hit) = self.lookup_by_mtime(
+        if let Some(hit) = self.lookup_by_stamp(
             &canonical,
-            file_mtime,
+            &file_stamp,
             base_dir.as_deref(),
             need_frontmatter,
         ) {
             return Ok(hit);
         }
 
-        // Mtime changed (or first load) — read file and hash.
-        let mut source = std::fs::read_to_string(path)?;
-        if source.contains('\r') {
-            source = source.replace("\r\n", "\n");
-        }
+        // Stamp changed (or first load) — read file and hash.
+        let raw_source = std::fs::read_to_string(path)?;
+        let source = crate::consts::normalize_line_endings(&raw_source);
         let source_hash = self.hash_content(&source);
 
-        // Check if content hash still matches despite mtime change (e.g. whitespace-only save).
+        // Check if content hash still matches despite stamp change (e.g. touch/atomic no-op save).
         {
             let mut cache = self
                 .templates
@@ -466,7 +468,7 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
             if let Some(entry) = cache.get_mut(&canonical)
                 && entry.source_hash == source_hash
             {
-                entry.last_modified = file_mtime;
+                entry.stamp = file_stamp;
                 if self.max_entries.is_some() {
                     entry.last_accessed = Instant::now();
                 }
@@ -504,10 +506,11 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
         crate::template::analysis::inject_enum_type_constants(&fm.type_aliases, &mut consts);
         let consts = Arc::new(consts);
         let imported_consts = Arc::new(fm.imported_consts.clone());
+        let test_points = crate::template::build_test_points(&fm);
 
         let entry = CacheEntry {
             source_hash,
-            last_modified: file_mtime,
+            stamp: file_stamp,
             last_accessed: Instant::now(),
             segments: Arc::from(segments),
             declarations: Arc::from(fm.declarations.clone()),
@@ -519,7 +522,23 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
                 fm.sanitize_notice.as_deref(),
             )),
             frontmatter: fm.clone(),
+            test_points,
         };
+
+        let tmpl = crate::Template::from_cached(crate::template::CachedTemplateData {
+            segments: entry.segments.clone(),
+            declared_variables: entry.declarations.clone(),
+            base_dir,
+            inline_templates: entry.inline_templates.clone(),
+            source_hash,
+            consts: entry.consts.clone(),
+            imported_consts: entry.imported_consts.clone(),
+            name: entry.frontmatter.name.clone(),
+            description: entry.frontmatter.description.clone(),
+            declared_sanitize: entry.declared_sanitize.clone(),
+            test_points: entry.test_points.clone(),
+        });
+        tmpl.verify_test_matrix()?;
 
         {
             let mut cache = self
@@ -527,21 +546,9 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self::evict_lru(&mut cache, self.max_entries);
-            cache.insert(canonical, entry.clone());
+            cache.insert(canonical, entry);
         }
 
-        let tmpl = crate::Template::from_cached(crate::template::CachedTemplateData {
-            segments: entry.segments,
-            declared_variables: entry.declarations,
-            base_dir,
-            inline_templates: entry.inline_templates,
-            source_hash,
-            consts: entry.consts,
-            imported_consts: entry.imported_consts,
-            name: entry.frontmatter.name.clone(),
-            description: entry.frontmatter.description.clone(),
-            declared_sanitize: entry.declared_sanitize,
-        });
         Ok((tmpl, Some(fm)))
     }
 
@@ -558,47 +565,50 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
             TemplateError::IncludeNotFound(format!("{}: {err}", include_path.display()))
         })?;
 
-        let file_mtime = std::fs::metadata(include_path)
-            .and_then(|m| m.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let file_stamp = FileStamp::capture(&canonical).map_err(|err| {
+            TemplateError::IncludeNotFound(format!("{}: {err}", include_path.display()))
+        })?;
 
         // Env values are baked into the cached result, so a change in env must
         // invalidate the entry even when the file itself is untouched.
         let env_hash = self.hash_env(env);
 
-        // Fast path: mtime + env match → skip reading the file.
-        if self.max_entries.is_none() {
-            let cache = self
-                .includes
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = cache.get(&canonical)
-                && entry.last_modified == file_mtime
-                && entry.env_hash == env_hash
-            {
-                return Ok(entry.cached.clone());
-            }
-        } else {
-            let mut cache = self
-                .includes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = cache.get_mut(&canonical)
-                && entry.last_modified == file_mtime
-                && entry.env_hash == env_hash
-            {
-                entry.last_accessed = Instant::now();
-                return Ok(entry.cached.clone());
+        // Fast path: stamp + env match → skip reading the file.
+        if file_stamp.modified.is_some() {
+            if self.max_entries.is_none() {
+                let cache = self
+                    .includes
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.get(&canonical)
+                    && entry.stamp == file_stamp
+                    && entry.env_hash == env_hash
+                {
+                    return Ok(entry.cached.clone());
+                }
+            } else {
+                let mut cache = self
+                    .includes
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.get_mut(&canonical)
+                    && entry.stamp == file_stamp
+                    && entry.env_hash == env_hash
+                {
+                    entry.last_accessed = Instant::now();
+                    return Ok(entry.cached.clone());
+                }
             }
         }
 
-        // Mtime changed — read and hash.
-        let source = std::fs::read_to_string(include_path).map_err(|err| {
+        // Stamp changed — read and hash.
+        let raw_source = std::fs::read_to_string(include_path).map_err(|err| {
             TemplateError::IncludeNotFound(format!("{}: {err}", include_path.display()))
         })?;
+        let source = crate::consts::normalize_line_endings(&raw_source);
         let source_hash = self.hash_content(&source);
 
-        // Content hash still matches (and same env) despite mtime change?
+        // Content hash still matches (and same env) despite stamp change?
         {
             let mut cache = self
                 .includes
@@ -608,7 +618,7 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
                 && entry.source_hash == source_hash
                 && entry.env_hash == env_hash
             {
-                entry.last_modified = file_mtime;
+                entry.stamp = file_stamp;
                 entry.last_accessed = Instant::now();
                 return Ok(entry.cached.clone());
             }
@@ -627,7 +637,7 @@ impl<S: std::hash::BuildHasher> TemplateCache<S> {
                 IncludeCacheEntry {
                     source_hash,
                     env_hash,
-                    last_modified: file_mtime,
+                    stamp: file_stamp,
                     last_accessed: Instant::now(),
                     cached: cached.clone(),
                 },

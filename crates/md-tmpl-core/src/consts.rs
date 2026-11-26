@@ -146,6 +146,8 @@ pub const PATH_PREFIX_PARENT: &str = "../";
 pub const PATH_PREFIX_CUR_WIN: &str = ".\\";
 /// Windows relative parent directory prefix: `..\`.
 pub const PATH_PREFIX_PARENT_WIN: &str = "..\\";
+/// Windows UNC / extended-length path prefix: `\\`.
+pub const PATH_PREFIX_UNC: &str = "\\\\";
 /// Backslash separator: `\`.
 pub const BACKSLASH: char = '\\';
 /// Newline character: `\n`.
@@ -164,7 +166,26 @@ pub const STR_DOUBLE_NEWLINE: &str = "\n\n";
 /// Carriage return + newline string literal: `"\r\n"`.
 pub const STR_CRLF: &str = "\r\n";
 
-/// Check if a resolved path starts with `/`, `./`, `../`, `.\`, or `..\`.
+/// Normalize CRLF (`\r\n`) line endings to LF (`\n`).
+///
+/// Borrows `source` without allocating when it already uses LF line endings.
+#[must_use]
+pub fn normalize_line_endings(source: &str) -> alloc::borrow::Cow<'_, str> {
+    tmpl_core::yaml::normalize_crlf(source)
+}
+
+/// Returns `true` if `path` starts with a Windows drive-letter absolute prefix
+/// such as `C:\` or `C:/`.
+fn is_windows_drive_abs(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+/// Check if a resolved path starts with `/`, `./`, `../`, `.\`, `..\`,
+/// a UNC prefix `\\`, or a Windows drive-letter absolute path (`C:\` / `C:/`).
 #[must_use]
 pub fn is_valid_resolved_path(path: &str) -> bool {
     path.starts_with(PATH_PREFIX_SLASH)
@@ -172,6 +193,8 @@ pub fn is_valid_resolved_path(path: &str) -> bool {
         || path.starts_with(PATH_PREFIX_PARENT)
         || path.starts_with(PATH_PREFIX_CUR_WIN)
         || path.starts_with(PATH_PREFIX_PARENT_WIN)
+        || path.starts_with(PATH_PREFIX_UNC)
+        || is_windows_drive_abs(path)
 }
 
 /// Check if a path starts with a valid import or include prefix (`/`, `./`, `../`, `.\`, `..\`, or an expression `{{`).
@@ -284,6 +307,12 @@ pub(crate) const VARIANT_SEP: char = '|';
 pub(crate) const KW_PANIC: &str = "panic";
 pub(crate) const TAG_PANIC_PREFIX: &str = "panic ";
 pub(crate) const TAG_PANIC_PAREN: &str = "panic(";
+/// Assert statement keyword: `assert`.
+pub(crate) const KW_ASSERT: &str = "assert";
+/// Assert statement prefix: `assert `.
+pub(crate) const TAG_ASSERT_PREFIX: &str = "assert ";
+/// Disallowed function-call assert form: `assert(`.
+pub(crate) const TAG_ASSERT_PAREN: &str = "assert(";
 
 // -- Closing block tags -------------------------------------------------------
 
@@ -334,6 +363,10 @@ pub(crate) const FM_IMPORTS_PREFIX: &str = "imports:";
 pub(crate) const FM_CONSTS_PREFIX: &str = "consts:";
 /// Frontmatter key for compile-time environment variables: `env:`.
 pub(crate) const FM_ENV_PREFIX: &str = "env:";
+/// Frontmatter key for compile-time verification defaults: `test-defaults:`.
+pub(crate) const FM_TEST_DEFAULTS_PREFIX: &str = "test-defaults:";
+/// Frontmatter key for compile-time verification matrix: `test-matrix:`.
+pub(crate) const FM_TEST_MATRIX_PREFIX: &str = "test-matrix:";
 /// Frontmatter full-line comment prefix: `#`.
 ///
 /// A line whose first non-whitespace character is `#` is treated as a
@@ -362,6 +395,12 @@ pub(crate) const TYPE_TMPL: &str = "tmpl";
 /// Type name for none/null: `none`.
 pub(crate) const TYPE_NONE: &str = "none";
 
+/// Type prefix for constrained integers: `int(`.
+pub(crate) const TYPE_INT_PREFIX: &str = "int(";
+/// Type prefix for closed-domain integer enums: `int enum(`.
+pub(crate) const TYPE_INT_ENUM_PREFIX: &str = "int enum(";
+/// Type prefix for constrained floats: `float(`.
+pub(crate) const TYPE_FLOAT_PREFIX: &str = "float(";
 /// Type prefix for lists with parentheses: `list(`.
 pub(crate) const TYPE_LIST_PREFIX: &str = "list(";
 /// Type prefix for structs with parentheses: `struct(`.
@@ -749,11 +788,28 @@ mod tests {
         assert!(is_valid_include_path(".\\file.tmpl.md"));
         assert!(is_valid_include_path("..\\file.tmpl.md"));
         assert!(is_valid_include_path("/file.tmpl.md"));
+        assert!(is_valid_include_path(r"C:\prompts\file.tmpl.md"));
+        assert!(is_valid_include_path("c:/prompts/file.tmpl.md"));
+        assert!(is_valid_include_path(r"\\server\share\file.tmpl.md"));
+        assert!(is_valid_include_path(r"\\?\C:\prompts\file.tmpl.md"));
         assert!(is_valid_include_path("{{ consts.DIR }}/file.tmpl.md"));
         assert!(!is_valid_include_path("file.tmpl.md"));
         assert!(!is_valid_include_path("sub/file.tmpl.md"));
+        assert!(!is_valid_include_path("C:relative.tmpl.md"));
+        assert!(!is_valid_include_path("1:/not_a_drive.tmpl.md"));
 
         assert!(is_valid_resolved_path("./file.tmpl.md"));
+        assert!(is_valid_resolved_path(r"C:\prompts\file.tmpl.md"));
+        assert!(is_valid_resolved_path(r"\\server\share\file.tmpl.md"));
         assert!(!is_valid_resolved_path("{{ consts.DIR }}/file.tmpl.md"));
+    }
+
+    #[test]
+    fn test_normalize_line_endings() {
+        assert!(matches!(
+            normalize_line_endings("hello\nworld\n"),
+            alloc::borrow::Cow::Borrowed("hello\nworld\n")
+        ));
+        assert_eq!(normalize_line_endings("a\r\nb\r\n").as_ref(), "a\nb\n");
     }
 }

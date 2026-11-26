@@ -236,6 +236,26 @@ pub(super) fn render_if_no_std(
     Ok(())
 }
 
+/// Collect every `has(x)` option path asserted by a top-level `&&` chain so
+/// `{% assert has(a) && has(b) : "..." %}` narrows subsequent sibling statements.
+pub(super) fn collect_has_option_paths<'a>(
+    condition: &'a Condition,
+    scope: &Scope<'_>,
+    out: &mut alloc::vec::Vec<&'a str>,
+) {
+    match condition {
+        Condition::And(left, right) => {
+            collect_has_option_paths(left, scope, out);
+            collect_has_option_paths(right, scope, out);
+        }
+        other => {
+            if let Some(path) = extract_has_option_path(other, scope) {
+                out.push(path);
+            }
+        }
+    }
+}
+
 /// If `condition` is a bare `has(x)` or `x` on an option-typed param, return the path.
 ///
 /// Used to narrow the option so `kind()`/inner `match` blocks see the

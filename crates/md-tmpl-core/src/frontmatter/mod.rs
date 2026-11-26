@@ -20,6 +20,7 @@
 mod imports;
 mod params;
 mod sanitize_decl;
+mod test_matrix;
 mod type_aliases;
 mod validation;
 
@@ -41,7 +42,7 @@ use crate::{
     consts::{
         FM_ALLOW_UNUSED_PREFIX, FM_CONSTS_PREFIX, FM_DELIMITER, FM_DELIMITER_NEWLINE,
         FM_DESC_PREFIX, FM_ENV_PREFIX, FM_IMPORTS_PREFIX, FM_NAME_PREFIX, FM_PARAMS_PREFIX,
-        FM_SANITIZE_NOTICE_PREFIX, FM_TYPES_PREFIX,
+        FM_SANITIZE_NOTICE_PREFIX, FM_TEST_DEFAULTS_PREFIX, FM_TEST_MATRIX_PREFIX, FM_TYPES_PREFIX,
     },
     error::TemplateError,
     frontmatter::params::{parse_declarations, parse_declarations_with_sanitize},
@@ -141,6 +142,10 @@ pub struct Frontmatter {
     pub param_sanitize: HashMap<String, SanitizeSpec>,
     /// Sanitization rules declared on `types:` aliases, keyed by alias name -> relative field path.
     pub type_alias_sanitize: HashMap<String, HashMap<String, SanitizeSpec>>,
+    /// Compile-time verification default bindings from `test-defaults:` (never used for runtime defaults).
+    pub test_defaults: Vec<(String, crate::value::Value)>,
+    /// Compile-time verification parameter rows from `test-matrix:`.
+    pub test_matrix: Vec<Vec<(String, crate::value::Value)>>,
 }
 
 impl Frontmatter {
@@ -356,7 +361,9 @@ fn extract_yaml_logical_lines(
             || line.starts_with(FM_CONSTS_PREFIX)
             || line.starts_with(FM_ENV_PREFIX)
             || line.starts_with(FM_ALLOW_UNUSED_PREFIX)
-            || line.starts_with(FM_SANITIZE_NOTICE_PREFIX);
+            || line.starts_with(FM_SANITIZE_NOTICE_PREFIX)
+            || line.starts_with(FM_TEST_DEFAULTS_PREFIX)
+            || line.starts_with(FM_TEST_MATRIX_PREFIX);
 
         if starts_with_section {
             if in_block_list && !had_blank_line {
@@ -371,7 +378,7 @@ fn extract_yaml_logical_lines(
         had_blank_line = false;
     }
 
-    Ok((join_continuation_lines(yaml_block), body))
+    Ok((join_frontmatter_sections(yaml_block), body))
 }
 
 type FmResolutionResult = Result<
@@ -405,19 +412,31 @@ fn validate_env_value(
 ) -> Result<crate::value::Value, TemplateError> {
     use crate::value::Value;
     match (value, var_type) {
-        (Value::Str(raw), VarType::Int) => raw
-            .parse::<i64>()
-            .map(Value::Int)
-            .map_err(|e| env_error(name, &format!("expected int, got '{raw}' ({e})"))),
+        (Value::Str(raw), VarType::Int | VarType::IntRange(_) | VarType::IntEnum(_)) => {
+            let parsed = raw
+                .parse::<i64>()
+                .map(Value::Int)
+                .map_err(|e| env_error(name, &format!("expected {var_type}, got '{raw}' ({e})")))?;
+            var_type
+                .check(&parsed)
+                .map_err(|e| env_error(name, &e.to_string()))?;
+            Ok(parsed)
+        }
         (Value::Str(raw), VarType::Bool) => match raw.as_str() {
             crate::consts::LIT_TRUE => Ok(Value::Bool(true)),
             crate::consts::LIT_FALSE => Ok(Value::Bool(false)),
             _ => Err(env_error(name, &format!("expected bool, got '{raw}'"))),
         },
-        (Value::Str(raw), VarType::Float) => raw
-            .parse::<f64>()
-            .map(Value::Float)
-            .map_err(|e| env_error(name, &format!("expected float, got '{raw}' ({e})"))),
+        (Value::Str(raw), VarType::Float | VarType::FloatRange(_)) => {
+            let parsed = raw
+                .parse::<f64>()
+                .map(Value::Float)
+                .map_err(|e| env_error(name, &format!("expected {var_type}, got '{raw}' ({e})")))?;
+            var_type
+                .check(&parsed)
+                .map_err(|e| env_error(name, &e.to_string()))?;
+            Ok(parsed)
+        }
         _ if var_type.matches(value) => Ok(value.clone()),
         _ => Err(env_error(
             name,
@@ -552,6 +571,51 @@ fn resolve_fm_consts_and_imports(
     Ok((merged_aliases, resolved_imports, available_consts))
 }
 
+#[derive(Default)]
+struct RawFrontmatterSections {
+    params: Option<String>,
+    consts: Option<String>,
+    env: Option<String>,
+    test_defaults: Option<String>,
+    test_matrix: Option<String>,
+}
+
+fn dispatch_frontmatter_lines(
+    logical_lines: &[String],
+    fm: &mut Frontmatter,
+) -> Result<RawFrontmatterSections, TemplateError> {
+    let mut raw = RawFrontmatterSections::default();
+    for line in logical_lines {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix(FM_NAME_PREFIX) {
+            fm.name = Some(rest.trim().to_string());
+        } else if let Some(rest) = line.strip_prefix(FM_DESC_PREFIX) {
+            fm.description = Some(rest.trim().to_string());
+        } else if let Some(rest) = line.strip_prefix(FM_TYPES_PREFIX) {
+            let (aliases, alias_sanitize) = parse_types_value_with_sanitize(rest)?;
+            fm.type_aliases = aliases;
+            fm.type_alias_sanitize = alias_sanitize;
+        } else if let Some(rest) = line.strip_prefix(FM_IMPORTS_PREFIX) {
+            fm.imports = parse_imports_value(rest)?;
+        } else if let Some(rest) = line.strip_prefix(FM_PARAMS_PREFIX) {
+            raw.params = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix(FM_CONSTS_PREFIX) {
+            raw.consts = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix(FM_ENV_PREFIX) {
+            raw.env = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix(FM_ALLOW_UNUSED_PREFIX) {
+            fm.allow_unused = rest.trim() == crate::consts::LIT_TRUE;
+        } else if let Some(rest) = line.strip_prefix(FM_SANITIZE_NOTICE_PREFIX) {
+            fm.sanitize_notice = Some(sanitize_decl::parse_sanitize_notice_value(rest));
+        } else if let Some(rest) = line.strip_prefix(FM_TEST_DEFAULTS_PREFIX) {
+            raw.test_defaults = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix(FM_TEST_MATRIX_PREFIX) {
+            raw.test_matrix = Some(rest.to_string());
+        }
+    }
+    Ok(raw)
+}
+
 fn parse_frontmatter_impl<'a>(
     source: &'a str,
     #[cfg(feature = "std")] base_dir: Option<&std::path::Path>,
@@ -569,34 +633,13 @@ fn parse_frontmatter_impl<'a>(
     }
 
     let mut fm = Frontmatter::default();
-    let mut params_raw: Option<String> = None;
-    let mut consts_raw: Option<String> = None;
-    let mut env_raw: Option<String> = None;
-
-    for line in &logical_lines {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix(FM_NAME_PREFIX) {
-            fm.name = Some(rest.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix(FM_DESC_PREFIX) {
-            fm.description = Some(rest.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix(FM_TYPES_PREFIX) {
-            let (aliases, alias_sanitize) = parse_types_value_with_sanitize(rest)?;
-            fm.type_aliases = aliases;
-            fm.type_alias_sanitize = alias_sanitize;
-        } else if let Some(rest) = line.strip_prefix(FM_IMPORTS_PREFIX) {
-            fm.imports = parse_imports_value(rest)?;
-        } else if let Some(rest) = line.strip_prefix(FM_PARAMS_PREFIX) {
-            params_raw = Some(rest.to_string());
-        } else if let Some(rest) = line.strip_prefix(FM_CONSTS_PREFIX) {
-            consts_raw = Some(rest.to_string());
-        } else if let Some(rest) = line.strip_prefix(FM_ENV_PREFIX) {
-            env_raw = Some(rest.to_string());
-        } else if let Some(rest) = line.strip_prefix(FM_ALLOW_UNUSED_PREFIX) {
-            fm.allow_unused = rest.trim() == crate::consts::LIT_TRUE;
-        } else if let Some(rest) = line.strip_prefix(FM_SANITIZE_NOTICE_PREFIX) {
-            fm.sanitize_notice = Some(sanitize_decl::parse_sanitize_notice_value(rest));
-        }
-    }
+    let RawFrontmatterSections {
+        params: params_raw,
+        consts: consts_raw,
+        env: env_raw,
+        test_defaults: test_defaults_raw,
+        test_matrix: test_matrix_raw,
+    } = dispatch_frontmatter_lines(&logical_lines, &mut fm)?;
 
     let mut merged_alias_sanitize = if let Some(parent_san) = parent_type_alias_sanitize {
         parent_san.clone()
@@ -650,6 +693,25 @@ fn parse_frontmatter_impl<'a>(
 
     validate_collision_rules(&fm)?;
     add_implicit_param_types(&mut fm);
+
+    if let Some(raw) = test_defaults_raw {
+        fm.test_defaults = test_matrix::parse_test_defaults(
+            &raw,
+            &fm.declarations,
+            &available_consts,
+            &merged_aliases,
+            &resolved_imports,
+        )?;
+    }
+    if let Some(raw) = test_matrix_raw {
+        fm.test_matrix = test_matrix::parse_test_matrix(
+            &raw,
+            &fm.declarations,
+            &available_consts,
+            &merged_aliases,
+            &resolved_imports,
+        )?;
+    }
 
     Ok((fm, body))
 }

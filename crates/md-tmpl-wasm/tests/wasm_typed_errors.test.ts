@@ -70,7 +70,10 @@ describe("WASM typed errors", () => {
     const t = catchTs(() => TsTemplate.fromSource(TWO_PARAMS).render({}));
     assert.equal(w.kind, "missing_params");
     assert.deepEqual([...(w.missing ?? [])], ["a", "b"]);
-    assert.deepEqual([...((t.missing as string[] | undefined) ?? [])], ["a", "b"]);
+    assert.deepEqual(
+      [...((t.missing as string[] | undefined) ?? [])],
+      ["a", "b"],
+    );
   });
 
   it("extra_params carries the extra names", () => {
@@ -85,7 +88,9 @@ describe("WASM typed errors", () => {
     const w = catchWasm(() =>
       WasmTemplate.fromSource(INT_PARAM).render({ n: "nope" }),
     );
-    const t = catchTs(() => TsTemplate.fromSource(INT_PARAM).render({ n: "nope" }));
+    const t = catchTs(() =>
+      TsTemplate.fromSource(INT_PARAM).render({ n: "nope" }),
+    );
     assert.equal(w.kind, "type_mismatch");
     assert.equal(w.path, "n");
     assert.equal(w.expected, "int");
@@ -98,5 +103,46 @@ describe("WASM typed errors", () => {
   it("isMdTmplError rejects foreign errors", () => {
     assert.equal(isMdTmplError(new Error("x")), false);
     assert.equal(isMdTmplError("x"), false);
+  });
+
+  it("assertion_failed, arithmetic_error, and testMatrixLen/renderTestPoint (TS parity)", () => {
+    const src = `---
+params:
+  - x = int(1..=10)
+  - denom = int
+
+test-defaults:
+  - denom = 2
+
+test-matrix:
+  - { x = 4 }
+  - { x = 8, denom = 4 }
+---
+> {% assert x / denom >= 2 : "ratio too small for {{ x }}/{{ denom }}" %}
+
+{{ x }}:{{ denom }}`;
+
+    const wt = WasmTemplate.fromSource(src);
+    const tt = TsTemplate.fromSource(src);
+    assert.equal(wt.testMatrixLen(), 2);
+    assert.equal(tt.testMatrixLen(), 2);
+    assert.equal(wt.renderTestPoint(0), "4:2");
+    assert.equal(tt.renderTestPoint(0), "4:2");
+    assert.equal(wt.renderTestPoint(1), "8:4");
+    assert.equal(tt.renderTestPoint(1), "8:4");
+
+    const wAssert = catchWasm(() => wt.render({ x: 2, denom: 2 }));
+    const tAssert = catchTs(() => tt.render({ x: 2, denom: 2 }));
+    assert.equal(wAssert.kind, "assertion_failed");
+    assert.equal(tAssert.kind, "assertion_failed");
+    assert.equal(wAssert.condition, "x / denom >= 2");
+    assert.equal(tAssert.condition, "x / denom >= 2");
+    assert.equal(wAssert.assertionMessage, "ratio too small for 2/2");
+    assert.equal(tAssert.assertionMessage, "ratio too small for 2/2");
+
+    const wArith = catchWasm(() => wt.render({ x: 4, denom: 0 }));
+    const tArith = catchTs(() => tt.render({ x: 4, denom: 0 }));
+    assert.equal(wArith.kind, "arithmetic_error");
+    assert.equal(tArith.kind, "arithmetic_error");
   });
 });

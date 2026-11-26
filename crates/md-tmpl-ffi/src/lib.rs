@@ -261,6 +261,8 @@ fn error_details_json(d: &md_tmpl::ErrorDetails<'_>) -> Option<String> {
     push_str(&mut out, "filter", d.filter);
     push_str(&mut out, "include", d.include);
     push_str(&mut out, "details", d.details);
+    push_str(&mut out, "condition", d.condition);
+    push_str(&mut out, "message", d.message);
     if out.is_empty() {
         None
     } else {

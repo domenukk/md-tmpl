@@ -14,6 +14,7 @@ import {
   int,
   list,
   str,
+  structVal,
 } from "../value.js";
 import {
   BRACE_OPEN,
@@ -34,7 +35,10 @@ import {
   TYPE_ALIAS,
   TYPE_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_INT,
+  TYPE_INT_ENUM,
+  TYPE_INT_RANGE,
   TYPE_LIST,
   TYPE_OPTION,
   TYPE_SCALAR_LIST,
@@ -42,8 +46,14 @@ import {
   TYPE_STRUCT,
   unescapeStringLiteral,
 } from "../consts.js";
-import { type VarType } from "./types.js";
+import {
+  floatRangeContains,
+  intRangeContains,
+  type VarType,
+  varTypeToString,
+} from "./types.js";
 import { splitTopLevel } from "./var_type.js";
+import { evalConstExpr, looksLikeConstExpr } from "./const_expr.js";
 
 /** Split `name = type := default` into `["name = type", "default"]`. */
 export function splitDefault(raw: string): [string, string | undefined] {
@@ -66,19 +76,86 @@ export function parseLiteralOrConst(
   constValues?: ReadonlyMap<string, Value>,
 ): Value {
   try {
-    return parseLiteral(literal, varType, constValues);
+    const v = parseLiteral(literal, varType, constValues);
+    validateScalarConstraint(literal, v, varType);
+    return v;
   } catch (err) {
     // If the default text matches a known const name, use its value.
     if (constValues) {
       const constVal = constValues.get(literal);
       if (constVal !== undefined) {
-        // Validate that the const value is compatible with the param type.
         validateConstDefaultType(literal, constVal, varType);
+        validateScalarConstraint(literal, constVal, varType);
         return constVal;
       }
     }
-    // Re-throw the original parse error.
+    // Try checked compile-time constant expression evaluation.
+    const expectedExpr = constExprExpectedKind(varType, literal);
+    if (expectedExpr !== undefined && looksLikeConstExpr(literal)) {
+      const v = evalConstExpr(
+        literal,
+        expectedExpr,
+        constValues ?? new Map<string, Value>(),
+      );
+      validateScalarConstraint(literal, v, varType);
+      return v;
+    }
     throw err;
+  }
+}
+
+function constExprExpectedKind(
+  varType: VarType,
+  literal: string,
+): "int" | "float" | "bool" | undefined {
+  let vt = varType;
+  if (vt.kind === TYPE_OPTION) {
+    if (literal.trim() === OPTION_NONE) return undefined;
+    vt = vt.innerType;
+  }
+  if (
+    vt.kind === TYPE_INT ||
+    vt.kind === TYPE_INT_RANGE ||
+    vt.kind === TYPE_INT_ENUM
+  ) {
+    return "int";
+  }
+  if (vt.kind === TYPE_FLOAT || vt.kind === TYPE_FLOAT_RANGE) return "float";
+  if (vt.kind === "bool") return "bool";
+  return undefined;
+}
+
+export function validateScalarConstraint(
+  label: string,
+  val: Value,
+  varType: VarType,
+): void {
+  if (varType.kind === TYPE_OPTION) {
+    if (val.type === "none") return;
+    validateScalarConstraint(label, val, varType.innerType);
+    return;
+  }
+  if (varType.kind === TYPE_INT_RANGE) {
+    if (val.type !== TYPE_INT || !intRangeContains(varType, val.value)) {
+      throw new TemplateSyntaxError(
+        `value '${label}' is outside declared type '${varTypeToString(varType)}'`,
+      );
+    }
+  } else if (varType.kind === TYPE_INT_ENUM) {
+    if (val.type !== TYPE_INT || !varType.values.includes(val.value)) {
+      throw new TemplateSyntaxError(
+        `value '${label}' is not in declared type '${varTypeToString(varType)}'`,
+      );
+    }
+  } else if (varType.kind === TYPE_FLOAT_RANGE) {
+    if (
+      (val.type !== TYPE_FLOAT && val.type !== TYPE_INT) ||
+      !floatRangeContains(varType, val.value)
+    ) {
+      throw new TemplateSyntaxError(
+        `value '${label}' is outside declared type '${varTypeToString(varType)}'`,
+      );
+    }
   }
 }
 
@@ -94,12 +171,14 @@ export function validateConstDefaultType(
   varType: VarType,
 ): void {
   const expectedKind = varType.kind;
-  // For simple scalar types, check the Value's type tag.
   const typeMap: Record<string, string> = {
     str: "str",
     bool: "bool",
     int: "int",
+    int_range: "int",
+    int_enum: "int",
     float: "float",
+    float_range: "float",
   };
   const expected = typeMap[expectedKind];
   if (expected !== undefined) {
@@ -107,11 +186,10 @@ export function validateConstDefaultType(
       // Allow int → float promotion.
       if (expected === TYPE_FLOAT && constVal.type === TYPE_INT) return;
       throw new TemplateSyntaxError(
-        `const '${constName}' has type '${constVal.type}' but param expects '${expected}'`,
+        `const '${constName}' has type '${constVal.type}' but param expects '${varTypeToString(varType)}'`,
       );
     }
   }
-  // For option(T), validate against the inner type (const can't be None).
   if (expectedKind === TYPE_OPTION) {
     validateConstDefaultType(constName, constVal, varType.innerType);
   }
@@ -171,18 +249,23 @@ export function parseLiteral(
     return parseStructLiteral(literal, varType, constValues);
   }
 
-  // Integer
+  // Integer (strict decimal only, so `1 + 2` is handled by `evalConstExpr` instead of `parseInt`)
   if (
-    varType.kind === TYPE_INT ||
-    (varType.kind !== TYPE_FLOAT && /^-?\d+$/.test(literal))
+    (varType.kind === TYPE_INT ||
+      varType.kind === TYPE_INT_RANGE ||
+      varType.kind === TYPE_INT_ENUM ||
+      (varType.kind !== TYPE_FLOAT && varType.kind !== TYPE_FLOAT_RANGE)) &&
+    /^-?\d+$/.test(literal)
   ) {
-    const n = parseInt(literal, 10);
-    if (!Number.isNaN(n)) return int(n);
+    const n = Number(literal);
+    if (Number.isSafeInteger(n)) return int(n);
   }
 
-  // Float
-  const f = parseFloat(literal);
-  if (!Number.isNaN(f)) return float(f);
+  // Float (strict decimal literal only, so `1.0 / 2.0` goes to `evalConstExpr`)
+  if (/^-?\d+(?:\.\d+)?$/.test(literal)) {
+    const f = Number(literal);
+    if (Number.isFinite(f)) return float(f);
+  }
 
   // If the expected type is an Enum, validate variant identifiers.
   if (varType.kind === TYPE_ENUM) {
@@ -221,7 +304,7 @@ export function parseLiteral(
           parseLiteralOrConst(valStr, fieldType, constValues),
         ]);
       }
-      return { type: TYPE_STRUCT, fields: new Map(entries) };
+      return structVal(entries);
     }
 
     // Bare identifier — must be a known variant. A qualified `Type.Variant`
@@ -283,7 +366,7 @@ export function parseStructLiteral(
 ): Value {
   const inner = literal.slice(1, -1).trim();
   if (inner === "") {
-    return { type: TYPE_STRUCT, fields: new Map() };
+    return structVal([]);
   }
 
   // Build a lookup of field name → VarType from the struct declaration
@@ -304,7 +387,7 @@ export function parseStructLiteral(
     const fieldType = fieldTypeMap.get(key) ?? { kind: TYPE_STR };
     entries.push([key, parseLiteralOrConst(valStr, fieldType, constValues)]);
   }
-  return { type: TYPE_STRUCT, fields: new Map(entries) };
+  return structVal(entries);
 }
 
 /**

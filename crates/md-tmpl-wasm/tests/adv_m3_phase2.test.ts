@@ -37,7 +37,7 @@ params:
 ---
 Hello {{ name }}`;
       const tmpl = WasmTemplate.fromSource(src);
-      
+
       // Empty buffer
       assert.throws(
         () => {
@@ -50,7 +50,9 @@ Hello {{ name }}`;
       // Garbage bytes
       assert.throws(
         () => {
-          tmpl.renderFlexbuffers(new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0xff]));
+          tmpl.renderFlexbuffers(
+            new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0xff]),
+          );
         },
         /flexbuffers/i,
         "Expected renderFlexbuffers to throw clean error on garbage bytes",
@@ -67,7 +69,9 @@ Hello {{ name }}`;
 
       assert.throws(
         () => {
-          tmpl.renderAllowingExtraFlexbuffers(new Uint8Array([0x00, 0x01, 0x02]));
+          tmpl.renderAllowingExtraFlexbuffers(
+            new Uint8Array([0x00, 0x01, 0x02]),
+          );
         },
         /flexbuffers/i,
         "Expected renderAllowingExtraFlexbuffers to throw clean error on garbage bytes",

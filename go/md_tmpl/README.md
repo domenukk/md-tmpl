@@ -125,19 +125,22 @@ result, err := tmpl.RenderStruct(ReviewParams{
 
 ### Type Mapping
 
-| Frontmatter Type            | Go Type in Struct                                    |
-| :-------------------------- | :--------------------------------------------------- |
-| `str`                       | `string` (sanitized by default)                      |
-| `trusted str`               | `string` (emitted verbatim)                          |
-| `int`                       | `int`, `int64`                                       |
-| `float`                     | `float64`                                            |
-| `bool`                      | `bool`                                               |
-| `list(field = type, ...)`   | `[]StructType`                                       |
-| `list(type)`                | `[]GoType` (e.g. `[]string`)                         |
-| `struct(field = type, ...)` | `StructType`                                         |
-| `enum(Variant, ...)`        | `any` (or embedded `TaggedVariant` / `Variant`)      |
-| `option(type)`              | `*GoType` (pointer, e.g. `*string`, `nil` if absent) |
-| `tmpl(...)`                 | `*Template`                                          |
+| Frontmatter Type                   | Go Type in Struct                                    |
+| :--------------------------------- | :--------------------------------------------------- |
+| `str`                              | `string` (sanitized by default)                      |
+| `trusted str`                      | `string` (emitted verbatim)                          |
+| `int`                              | `int`, `int64`                                       |
+| `int(lo..=hi)` / `int(lo..hi)`     | `int`, `int64` (range-checked at runtime)            |
+| `int enum(8, 16, ...)`             | `int`, `int64` (domain-checked at runtime)           |
+| `float`                            | `float64`                                            |
+| `float(lo..=hi)` / `float(lo..hi)` | `float64` (finite & range-checked at runtime)        |
+| `bool`                             | `bool`                                               |
+| `list(field = type, ...)`          | `[]StructType`                                       |
+| `list(type)`                       | `[]GoType` (e.g. `[]string`)                         |
+| `struct(field = type, ...)`        | `StructType`                                         |
+| `enum(Variant, ...)`               | `any` (or embedded `TaggedVariant` / `Variant`)      |
+| `option(type)`                     | `*GoType` (pointer, e.g. `*string`, `nil` if absent) |
+| `tmpl(...)`                        | `*Template`                                          |
 
 ## Map-Based Rendering
 
@@ -452,6 +455,8 @@ tmpl.ImportedConstants() map[string]any
 tmpl.DefaultsContext() *Context
 tmpl.SourceHash() uint64
 tmpl.Body() string
+tmpl.TestMatrixLen() int
+tmpl.RenderTestPoint(index int) (string, error)
 tmpl.ValidateDeclarations([]Declaration) error
 tmpl.ValidateAgainstTemplate(*Template) error
 tmpl.SetMaxIncludeDepth(depth int)
@@ -504,7 +509,7 @@ var pt.ErrNilContext // rendering with nil context
 // errors.Is against the per-kind sentinels, or inspect *TemplateError.Kind:
 var pt.ErrSyntax, pt.ErrMissingParams, pt.ErrTypeMismatch, pt.ErrExtraParams
 var pt.ErrUndefinedVariable, pt.ErrUnknownFilter, pt.ErrIncludeNotFound
-var pt.ErrDeclarationsMutated, pt.ErrPanic, pt.ErrIO
+var pt.ErrDeclarationsMutated, pt.ErrPanic, pt.ErrAssertionFailed, pt.ErrArithmeticError, pt.ErrIO
 
 // Example:
 _, err := tmpl.RenderMap(map[string]any{"extra": 1})
@@ -515,10 +520,12 @@ if errors.Is(err, pt.ErrExtraParams) { /* handle undeclared params */ }
 var te *pt.TemplateError
 if errors.As(err, &te) {
     switch te.Kind {
-    case pt.KindSyntax:       fmt.Println(te.Line, te.Snippet) // file-absolute line
-    case pt.KindMissingParams: fmt.Println(te.Missing)
-    case pt.KindExtraParams:   fmt.Println(te.Extra)
-    case pt.KindTypeMismatch:  fmt.Println(te.Path, te.Expected, te.Actual)
+    case pt.KindSyntax:          fmt.Println(te.Line, te.Snippet) // file-absolute line
+    case pt.KindMissingParams:   fmt.Println(te.Missing)
+    case pt.KindExtraParams:     fmt.Println(te.Extra)
+    case pt.KindTypeMismatch:    fmt.Println(te.Path, te.Expected, te.Actual)
+    case pt.KindAssertionFailed: fmt.Println(te.Condition, te.AssertionMessage)
+    case pt.KindArithmeticError: fmt.Println(te.Details)
     }
 }
 ```
@@ -554,7 +561,7 @@ vs Go's `text/template`, median of 3 runs
 Allocations: 2 per render (small/medium/large) vs 3–517 for `text/template`.
 
 ```bash
-just test-go     # 257 tests
+just test-go     # run Go test suite (unit + shared + conformance)
 just bench-go    # 24 benchmarks
 ```
 

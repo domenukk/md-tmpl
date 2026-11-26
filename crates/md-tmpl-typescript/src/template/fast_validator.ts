@@ -14,6 +14,7 @@
 
 import { type VarDecl, type VarType } from "../frontmatter.js";
 import { type Node } from "../parser.js";
+import { isBoxedValue } from "../value.js";
 import {
   ENUM_TAG_KEY,
   FN_KIND,
@@ -30,7 +31,6 @@ import {
   TYPE_FLOAT,
   TYPE_INT,
   TYPE_LIST,
-  TYPE_NONE,
   TYPE_OPTION,
   TYPE_SCALAR_LIST,
   TYPE_STR,
@@ -40,9 +40,6 @@ import {
 } from "../consts.js";
 
 const MAX_FAST_VALIDATION_DEPTH = 32;
-const LEGACY_DICT_TYPE = "dict";
-const FIELD_NAME_TYPE = "type";
-const FIELD_NAME_VALUE = "value";
 
 export interface CompiledFieldCheck {
   readonly name: string;
@@ -53,7 +50,20 @@ export type CompiledTypeSpec =
   | { readonly kind: typeof TYPE_STR }
   | { readonly kind: typeof TYPE_BOOL }
   | { readonly kind: typeof TYPE_INT }
+  | {
+      readonly kind: "int_range";
+      readonly min: number;
+      readonly max: number;
+      readonly inclusiveMax: boolean;
+    }
+  | { readonly kind: "int_enum"; readonly values: ReadonlySet<number> }
   | { readonly kind: typeof TYPE_FLOAT }
+  | {
+      readonly kind: "float_range";
+      readonly min: number;
+      readonly max: number;
+      readonly inclusiveMax: boolean;
+    }
   | { readonly kind: typeof TYPE_UNTYPED_LIST }
   | {
       readonly kind: typeof TYPE_SCALAR_LIST;
@@ -62,12 +72,10 @@ export type CompiledTypeSpec =
   | {
       readonly kind: typeof TYPE_LIST;
       readonly fields: readonly CompiledFieldCheck[];
-      readonly needsBoxedCheck: boolean;
     }
   | {
       readonly kind: typeof TYPE_STRUCT;
       readonly fields: readonly CompiledFieldCheck[];
-      readonly needsBoxedCheck: boolean;
     }
   | {
       readonly kind: typeof TYPE_OPTION;
@@ -116,6 +124,25 @@ function compileTypeSpec(
     case TYPE_TMPL:
       return { kind: varType.kind };
 
+    case "int_range":
+      return {
+        kind: "int_range",
+        min: varType.min,
+        max: varType.max,
+        inclusiveMax: varType.inclusiveMax,
+      };
+
+    case "int_enum":
+      return { kind: "int_enum", values: new Set(varType.values) };
+
+    case "float_range":
+      return {
+        kind: "float_range",
+        min: varType.min,
+        max: varType.max,
+        inclusiveMax: varType.inclusiveMax,
+      };
+
     case TYPE_ALIAS: {
       if (seenAliases.has(varType.name)) {
         return { kind: TYPE_ALIAS };
@@ -150,15 +177,9 @@ function compileTypeSpec(
         name: f.name,
         spec: compileTypeSpec(f.varType, typeAliases, seenAliases),
       }));
-      const hasTypeField = fields.some((f) => f.name === FIELD_NAME_TYPE);
       return {
         kind: TYPE_LIST,
         fields,
-        needsBoxedCheck:
-          !hasTypeField &&
-          fields.every(
-            (f) => f.name === FIELD_NAME_TYPE || f.name === FIELD_NAME_VALUE,
-          ),
       };
     }
 
@@ -167,15 +188,9 @@ function compileTypeSpec(
         name: f.name,
         spec: compileTypeSpec(f.varType, typeAliases, seenAliases),
       }));
-      const hasTypeField = fields.some((f) => f.name === FIELD_NAME_TYPE);
       return {
         kind: TYPE_STRUCT,
         fields,
-        needsBoxedCheck:
-          !hasTypeField &&
-          fields.every(
-            (f) => f.name === FIELD_NAME_TYPE || f.name === FIELD_NAME_VALUE,
-          ),
       };
     }
 
@@ -216,22 +231,6 @@ function compileTypeSpec(
       };
     }
   }
-}
-
-function isBoxedValueObject(val: object): boolean {
-  if (!(FIELD_NAME_TYPE in val)) return false;
-  const t = val.type;
-  return (
-    t === TYPE_STR ||
-    t === TYPE_BOOL ||
-    t === TYPE_INT ||
-    t === TYPE_FLOAT ||
-    t === TYPE_LIST ||
-    t === TYPE_STRUCT ||
-    t === TYPE_TMPL ||
-    t === TYPE_NONE ||
-    t === LEGACY_DICT_TYPE
-  );
 }
 
 function isValidStructFields(
@@ -286,8 +285,28 @@ function isValidFastValue(
       return typeof val === "boolean";
     case TYPE_INT:
       return typeof val === "number" && Number.isInteger(val);
+    case "int_range":
+      return (
+        typeof val === "number" &&
+        Number.isInteger(val) &&
+        (spec.inclusiveMax
+          ? val >= spec.min && val <= spec.max
+          : val >= spec.min && val < spec.max)
+      );
+    case "int_enum":
+      return (
+        typeof val === "number" && Number.isInteger(val) && spec.values.has(val)
+      );
     case TYPE_FLOAT:
       return typeof val === "number";
+    case "float_range":
+      return (
+        typeof val === "number" &&
+        Number.isFinite(val) &&
+        (spec.inclusiveMax
+          ? val >= spec.min && val <= spec.max
+          : val >= spec.min && val < spec.max)
+      );
     case TYPE_UNTYPED_LIST:
       return Array.isArray(val);
     case TYPE_OPTION:
@@ -311,7 +330,7 @@ function isValidFastValue(
         if (
           typeof item !== "object" ||
           item === null ||
-          (spec.needsBoxedCheck && isBoxedValueObject(item)) ||
+          isBoxedValue(item) ||
           !isValidStructFields(
             item as Record<string, unknown>,
             spec.fields,
@@ -324,11 +343,7 @@ function isValidFastValue(
       return true;
     }
     case TYPE_STRUCT:
-      if (
-        typeof val !== "object" ||
-        val === null ||
-        (spec.needsBoxedCheck && isBoxedValueObject(val))
-      ) {
+      if (typeof val !== "object" || val === null || isBoxedValue(val)) {
         return false;
       }
       return isValidStructFields(
@@ -344,7 +359,7 @@ function isValidFastValue(
         typeof val !== "object" ||
         val === null ||
         Array.isArray(val) ||
-        isBoxedValueObject(val)
+        isBoxedValue(val)
       ) {
         return false;
       }
@@ -498,6 +513,15 @@ function nodesRequireSlowRender(
         }
         break;
       case NODE_PANIC:
+        if (nodesRequireSlowRender(node.body, hasOpts)) return true;
+        break;
+      case "assert":
+        if (
+          hasOpts &&
+          (node.condition.includes("kind(") || node.condition.includes("has("))
+        ) {
+          return true;
+        }
         if (nodesRequireSlowRender(node.body, hasOpts)) return true;
         break;
       default:

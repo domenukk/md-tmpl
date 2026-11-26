@@ -22,6 +22,54 @@ pub unsafe extern "C" fn pt_template_source_hash(tmpl: *const PtTemplate) -> u64
     })
 }
 
+/// Return the number of compile-time verification points declared by `test-matrix:` / `test-defaults:`.
+///
+/// # Safety
+///
+/// `tmpl` must be a valid template handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pt_template_test_matrix_len(tmpl: *const PtTemplate) -> usize {
+    catch_ffi_val(0, || match unsafe { tmpl.as_ref() } {
+        Some(t) => t.inner.test_matrix_len(),
+        None => 0,
+    })
+}
+
+/// Render the `index`-th verification point declared by `test-matrix:` / `test-defaults:`.
+///
+/// On success, returns a newly allocated string (caller must free with `pt_free_string`)
+/// and sets `*out_err = NULL`. On failure, returns NULL and sets `*out_err`.
+///
+/// # Safety
+///
+/// - `tmpl` must be a valid template handle.
+/// - `out_err` must be a valid writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pt_template_render_test_point(
+    tmpl: *const PtTemplate,
+    index: usize,
+    out_err: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        crate::catch_ffi_out_err(out_err, ptr::null_mut(), |out_err| {
+            let Some(t) = tmpl.as_ref() else {
+                *out_err = crate::err_to_cstring(crate::ERR_NULL_TEMPLATE);
+                return ptr::null_mut();
+            };
+            match t.inner.render_test_point(index) {
+                Ok(rendered) => {
+                    *out_err = ptr::null_mut();
+                    into_cstring_raw(rendered)
+                }
+                Err(e) => {
+                    *out_err = crate::terr_to_cstring(&e);
+                    ptr::null_mut()
+                }
+            }
+        })
+    }
+}
+
 /// Return the template name from frontmatter, or null if none was declared.
 ///
 /// A non-null result must be freed with `pt_free_string`. Null means the

@@ -12,12 +12,18 @@ import {
   COMMA,
   EQUALS,
   ERR_COMPOUND_BRACKETS_PROHIBITED,
+  PAREN_CLOSE,
   PAREN_OPEN,
+  QUOTE_DOUBLE,
+  QUOTE_SINGLE,
   TYPE_ALIAS,
   TYPE_BOOL,
   TYPE_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_INT,
+  TYPE_INT_ENUM,
+  TYPE_INT_RANGE,
   TYPE_LIST,
   TYPE_OPTION,
   TYPE_SCALAR_LIST,
@@ -29,9 +35,43 @@ import {
   ERR_UNSAFE_TRUST_DECLARATION,
   TYPE_UNTRUSTED,
 } from "../consts.js";
-import { stripSingleTrustKeyword } from "../sanitize_decl.js";
 import { type VarDecl, type VarType, type VariantDecl } from "./types.js";
 import { stripStringLiteral } from "./paths.js";
+
+/**
+ * Strip a single leading `trusted` or `untrusted` modifier (`kw T` or `kw(T)`),
+ * returning the inner type expression. Does not strip `kw("tag")` string-literal
+ * arguments so invalid forms like `untrusted("doc") str` or `trusted("doc") str`
+ * are rejected by the type parser.
+ */
+export function stripSingleTrustKeyword(
+  s: string,
+  kw: string,
+): string | undefined {
+  if (!s.startsWith(kw)) return undefined;
+  const rest = s.slice(kw.length);
+  const restTrimmed = rest.trim();
+  if (rest.startsWith(" ") || rest.startsWith("\t")) {
+    if (restTrimmed.length > 0) {
+      return restTrimmed;
+    }
+  } else if (
+    restTrimmed.startsWith(PAREN_OPEN) &&
+    restTrimmed.endsWith(PAREN_CLOSE)
+  ) {
+    const inner = restTrimmed
+      .slice(PAREN_OPEN.length, -PAREN_CLOSE.length)
+      .trim();
+    if (
+      inner.length > 0 &&
+      !inner.startsWith(QUOTE_DOUBLE) &&
+      !inner.startsWith(QUOTE_SINGLE)
+    ) {
+      return inner;
+    }
+  }
+  return undefined;
+}
 
 // ---------------------------------------------------------------------------
 // Type parser
@@ -90,6 +130,27 @@ export function parseVarType(typeStr: string): VarType {
   if (t === TYPE_BOOL) return VAR_TYPE_BOOL;
   if (t === TYPE_INT) return VAR_TYPE_INT;
   if (t === TYPE_FLOAT) return VAR_TYPE_FLOAT;
+
+  if (t.startsWith(TYPE_INT)) {
+    const afterInt = t.slice(TYPE_INT.length);
+    const rest = afterInt.trimStart();
+    if (
+      afterInt.length > rest.length &&
+      rest.startsWith(`${TYPE_ENUM}${PAREN_OPEN}`)
+    ) {
+      return parseIntEnumType(rest);
+    }
+    if (rest.startsWith(PAREN_OPEN) && rest.endsWith(PAREN_CLOSE)) {
+      return parseIntRangeType(stripTypeBrackets(t, TYPE_INT));
+    }
+  }
+
+  if (t.startsWith(TYPE_FLOAT)) {
+    const rest = t.slice(TYPE_FLOAT.length).trimStart();
+    if (rest.startsWith(PAREN_OPEN) && rest.endsWith(PAREN_CLOSE)) {
+      return parseFloatRangeType(stripTypeBrackets(t, TYPE_FLOAT));
+    }
+  }
 
   if (startsWithCompoundType(t, TYPE_LIST)) {
     const inner = stripTypeBrackets(t, TYPE_LIST);
@@ -307,4 +368,158 @@ export function parseInlineList(s: string): string[] {
   const inner = trimmed.slice(1, -1).trim();
   if (inner === "") return [];
   return splitTopLevel(inner, COMMA);
+}
+
+function splitRangeSpec(
+  inner: string,
+): { lo: string; hi: string; inclusiveMax: boolean } | undefined {
+  const incIdx = inner.indexOf("..=");
+  if (incIdx !== -1) {
+    const lo = inner.slice(0, incIdx).trim();
+    const hi = inner.slice(incIdx + 3).trim();
+    return lo.length > 0 && hi.length > 0
+      ? { lo, hi, inclusiveMax: true }
+      : undefined;
+  }
+  const excIdx = inner.indexOf("..");
+  if (excIdx !== -1) {
+    const lo = inner.slice(0, excIdx).trim();
+    const hi = inner.slice(excIdx + 2).trim();
+    return lo.length > 0 && hi.length > 0
+      ? { lo, hi, inclusiveMax: false }
+      : undefined;
+  }
+  return undefined;
+}
+
+function parseIntLiteralStrict(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith("_") ||
+    trimmed.endsWith("_") ||
+    trimmed.includes("__")
+  ) {
+    return undefined;
+  }
+  const neg = trimmed.startsWith("-");
+  const body = neg ? trimmed.slice(1) : trimmed;
+  if (body.length === 0 || body.startsWith("_")) return undefined;
+  const clean = body.replaceAll("_", "");
+  if (/^0[xX][0-9a-fA-F]+$/.test(clean)) {
+    const n = parseInt(clean.slice(2), 16);
+    const signed = neg ? -n : n;
+    return Number.isSafeInteger(signed) ? signed : undefined;
+  }
+  if (!/^[0-9]+$/.test(clean)) return undefined;
+  const n = Number(neg ? `-${clean}` : clean);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+function parseIntRangeType(inner: string): VarType {
+  const spec = splitRangeSpec(inner);
+  if (spec === undefined) {
+    throw new TemplateSyntaxError(
+      `invalid integer range 'int(${inner})': expected 'min..=max' or 'min..max'`,
+    );
+  }
+  const min = parseIntLiteralStrict(spec.lo);
+  const max = parseIntLiteralStrict(spec.hi);
+  if (min === undefined || max === undefined) {
+    throw new TemplateSyntaxError(`invalid integer bound in 'int(${inner})'`);
+  }
+  const valid = spec.inclusiveMax ? min <= max : min < max;
+  if (!valid) {
+    throw new TemplateSyntaxError(`empty integer range 'int(${inner})'`);
+  }
+  return { kind: TYPE_INT_RANGE, min, max, inclusiveMax: spec.inclusiveMax };
+}
+
+function parseFloatLiteralStrict(raw: string): number | undefined {
+  const s = raw.trim();
+  if (
+    s.length === 0 ||
+    s.startsWith("+") ||
+    s.startsWith("_") ||
+    s.endsWith("_") ||
+    s.includes("__") ||
+    /[xX]/.test(s)
+  ) {
+    return undefined;
+  }
+  if (
+    !/^-?[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?$/.test(s)
+  ) {
+    return undefined;
+  }
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "_") {
+      const prev = s.charCodeAt(i - 1);
+      const next = s.charCodeAt(i + 1);
+      if (prev < 48 || prev > 57 || next < 48 || next > 57) {
+        return undefined;
+      }
+    }
+  }
+  const n = Number(s.replaceAll("_", ""));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parseFloatRangeType(inner: string): VarType {
+  const spec = splitRangeSpec(inner);
+  if (spec === undefined) {
+    throw new TemplateSyntaxError(
+      `invalid float range 'float(${inner})': expected 'min..=max' or 'min..max'`,
+    );
+  }
+  const min = parseFloatLiteralStrict(spec.lo);
+  const max = parseFloatLiteralStrict(spec.hi);
+  if (min === undefined || max === undefined) {
+    throw new TemplateSyntaxError("float range bounds must be finite");
+  }
+  const valid = spec.inclusiveMax ? min <= max : min < max;
+  if (!valid) {
+    throw new TemplateSyntaxError(`empty float range 'float(${inner})'`);
+  }
+  return {
+    kind: TYPE_FLOAT_RANGE,
+    min: min === 0 ? 0 : min,
+    max: max === 0 ? 0 : max,
+    inclusiveMax: spec.inclusiveMax,
+  };
+}
+
+function parseIntEnumType(rest: string): VarType {
+  if (!rest.endsWith(PAREN_CLOSE)) {
+    throw new TemplateSyntaxError(`malformed int enum type: 'int ${rest}'`);
+  }
+  const inner = rest.slice(TYPE_ENUM.length + 1, -1).trim();
+  if (inner.length === 0) {
+    throw new TemplateSyntaxError("int enum must have at least one value");
+  }
+  const rawParts = inner.split(COMMA);
+  const values: number[] = [];
+  const seen = new Set<number>();
+  for (const rawItem of rawParts) {
+    const item = rawItem.trim();
+    if (item.length === 0) {
+      throw new TemplateSyntaxError(
+        `empty entry in integer enum 'int ${rest}'`,
+      );
+    }
+    const n = parseIntLiteralStrict(item);
+    if (n === undefined) {
+      throw new TemplateSyntaxError(
+        `invalid integer literal '${item}' in int enum`,
+      );
+    }
+    if (seen.has(n)) {
+      throw new TemplateSyntaxError(
+        `duplicate integer value '${String(n)}' in int enum`,
+      );
+    }
+    seen.add(n);
+    values.push(n);
+  }
+  return { kind: TYPE_INT_ENUM, values };
 }

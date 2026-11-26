@@ -400,7 +400,13 @@ pub(crate) fn collect_all_str_leaf_paths(
                 }
             }
         }
-        VarType::Tmpl(_) | VarType::Bool | VarType::Int | VarType::Float => {}
+        VarType::Tmpl(_)
+        | VarType::Bool
+        | VarType::Int
+        | VarType::IntRange(_)
+        | VarType::IntEnum(_)
+        | VarType::Float
+        | VarType::FloatRange(_) => {}
     }
 }
 
@@ -419,7 +425,15 @@ pub(crate) fn expand_explicit_untrusted_on_type(
         let mut leaves = HashMap::new();
         collect_all_str_leaf_paths(sub_vt, ep, &mut leaves);
         if leaves.is_empty() {
-            if matches!(sub_vt, VarType::Bool | VarType::Int | VarType::Float) {
+            if matches!(
+                sub_vt,
+                VarType::Bool
+                    | VarType::Int
+                    | VarType::IntRange(_)
+                    | VarType::IntEnum(_)
+                    | VarType::Float
+                    | VarType::FloatRange(_)
+            ) {
                 specs.entry(ep.clone()).or_insert(SanitizeSpec::Inline);
             }
         } else {
@@ -497,7 +511,13 @@ fn resolve_relative_type<'a>(var_type: &'a VarType, rel_path: &str) -> Option<&'
             }
             None
         }
-        VarType::Str | VarType::Bool | VarType::Int | VarType::Float => None,
+        VarType::Str
+        | VarType::Bool
+        | VarType::Int
+        | VarType::IntRange(_)
+        | VarType::IntEnum(_)
+        | VarType::Float
+        | VarType::FloatRange(_) => None,
     }
 }
 

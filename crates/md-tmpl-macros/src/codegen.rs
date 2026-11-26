@@ -133,6 +133,22 @@ pub(crate) fn codegen_segment(seg: &md_tmpl_core::compiled::Segment) -> proc_mac
                 #cp::compiled::Segment::Panic(#segs_vec)
             }
         }
+        Segment::Assert {
+            condition,
+            raw_condition,
+            message,
+        } => {
+            let cond_tokens = codegen_condition(condition);
+            let raw_str = raw_condition.as_ref();
+            let msg_vec = codegen_segment_vec(message);
+            quote! {
+                #cp::compiled::Segment::Assert {
+                    condition: #cond_tokens,
+                    raw_condition: #cp::__private::Cow::Borrowed(#raw_str),
+                    message: #msg_vec,
+                }
+            }
+        }
     }
 }
 
@@ -594,6 +610,40 @@ fn codegen_condition_operand(
                 }
             }
         }
+        ConditionOperand::Neg(inner) => {
+            let inner_tokens = codegen_condition_operand(inner);
+            quote! {
+                #cp::compiled::ConditionOperand::Neg(#cp::__private::Box::new(#inner_tokens))
+            }
+        }
+        ConditionOperand::BinOp { op, left, right } => {
+            let op_tokens = match op {
+                tmpl_core::expr::ArithOp::Add => {
+                    quote! { #cp::__private::tmpl_core::expr::ArithOp::Add }
+                }
+                tmpl_core::expr::ArithOp::Sub => {
+                    quote! { #cp::__private::tmpl_core::expr::ArithOp::Sub }
+                }
+                tmpl_core::expr::ArithOp::Mul => {
+                    quote! { #cp::__private::tmpl_core::expr::ArithOp::Mul }
+                }
+                tmpl_core::expr::ArithOp::Div => {
+                    quote! { #cp::__private::tmpl_core::expr::ArithOp::Div }
+                }
+                tmpl_core::expr::ArithOp::Rem => {
+                    quote! { #cp::__private::tmpl_core::expr::ArithOp::Rem }
+                }
+            };
+            let left_tokens = codegen_condition_operand(left);
+            let right_tokens = codegen_condition_operand(right);
+            quote! {
+                #cp::compiled::ConditionOperand::BinOp {
+                    op: #op_tokens,
+                    left: #cp::__private::Box::new(#left_tokens),
+                    right: #cp::__private::Box::new(#right_tokens),
+                }
+            }
+        }
     }
 }
 
@@ -828,7 +878,34 @@ pub(crate) fn codegen_var_type(t: &md_tmpl_core::VarType) -> proc_macro2::TokenS
         VarType::Str => quote! { #cp::VarType::Str },
         VarType::Bool => quote! { #cp::VarType::Bool },
         VarType::Int => quote! { #cp::VarType::Int },
+        VarType::IntRange(r) => {
+            let min_v = r.min;
+            let max_v = r.max;
+            let inc_v = r.inclusive_max;
+            quote! {
+                #cp::VarType::IntRange(#cp::IntRange {
+                    min: #min_v,
+                    max: #max_v,
+                    inclusive_max: #inc_v,
+                })
+            }
+        }
+        VarType::IntEnum(values) => {
+            quote! { #cp::VarType::IntEnum(#cp::__private::vec![#(#values),*]) }
+        }
         VarType::Float => quote! { #cp::VarType::Float },
+        VarType::FloatRange(r) => {
+            let min_bits = r.min.to_bits();
+            let max_bits = r.max.to_bits();
+            let inc_v = r.inclusive_max;
+            quote! {
+                #cp::VarType::FloatRange(#cp::FloatRange {
+                    min: ::core::primitive::f64::from_bits(#min_bits),
+                    max: ::core::primitive::f64::from_bits(#max_bits),
+                    inclusive_max: #inc_v,
+                })
+            }
+        }
         VarType::List(fields) => {
             let fields_tokens = fields.iter().map(codegen_var_decl);
             quote! { #cp::VarType::List(#cp::__private::vec![#(#fields_tokens),*]) }
@@ -868,7 +945,13 @@ pub(crate) fn is_scalar(t: &md_tmpl_core::VarType) -> bool {
     use md_tmpl_core::VarType;
     matches!(
         t,
-        VarType::Str | VarType::Int | VarType::Float | VarType::Bool
+        VarType::Str
+            | VarType::Int
+            | VarType::IntRange(_)
+            | VarType::IntEnum(_)
+            | VarType::Float
+            | VarType::FloatRange(_)
+            | VarType::Bool
     )
 }
 
@@ -946,12 +1029,28 @@ pub(crate) fn codegen_value_as_rust_literal(
 
     match (v, t) {
         (Value::Str(s), VarType::Str) => quote! { #cp::__private::String::from(#s) },
-        (Value::Int(i), VarType::Int) => quote! { #i },
-        (Value::Float(f), VarType::Float) => {
+        (Value::Int(i), VarType::Int | VarType::IntRange(_)) => quote! { #i },
+        (Value::Int(i), VarType::IntEnum(_)) => {
+            let capitalized = md_tmpl_core::to_pascal_case(field_name);
+            let enum_name = format_ident!("{parent_struct}{capitalized}");
+            let var_ident = format_ident!("{}", tmpl_core::constraint::int_enum_variant_ident(*i));
+            quote! { #enum_name::#var_ident }
+        }
+        (Value::Float(f), VarType::Float | VarType::FloatRange(_)) => {
             let bits = f.to_bits();
             quote! { ::core::primitive::f64::from_bits(#bits) }
         }
+        (Value::Int(i), VarType::Float | VarType::FloatRange(_)) => {
+            let bits = md_tmpl_core::__private::i64_to_f64(*i).to_bits();
+            quote! { ::core::primitive::f64::from_bits(#bits) }
+        }
         (Value::Bool(b), VarType::Bool) => quote! { #b },
+        (Value::None, VarType::Option(_)) => quote! { ::core::option::Option::None },
+        (inner_val, VarType::Option(inner_vt)) => {
+            let inner_tokens =
+                codegen_value_as_rust_literal(inner_val, inner_vt, parent_struct, field_name);
+            quote! { ::core::option::Option::Some(#inner_tokens) }
+        }
         (Value::List(items), VarType::List(fields)) => {
             codegen_list_literal(items, fields, parent_struct, field_name)
         }

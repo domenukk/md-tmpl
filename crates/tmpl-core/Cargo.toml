@@ -1,0 +1,20 @@
+[package]
+name = "tmpl-core"
+version = "0.10.9"
+edition = "2024"
+rust-version = "1.85"
+description = "Zero-dependency no_std foundation shared by md-tmpl and wgsl-tmpl (frontmatter, constraints, checked constant expressions, reachability, typo hints, hashing, and file stamps)"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/domenukk/md-tmpl"
+readme = "README.md"
+keywords = ["template", "frontmatter", "no-std", "parser", "codegen"]
+categories = ["template-engine", "parser-implementations", "no-std"]
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+
+[lints]
+workspace = true

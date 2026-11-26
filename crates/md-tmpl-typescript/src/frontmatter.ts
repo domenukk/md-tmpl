@@ -21,7 +21,14 @@ export type {
   Frontmatter,
   ImportDecl,
 } from "./frontmatter/types.js";
-export { varTypeToString } from "./frontmatter/types.js";
+export {
+  varTypeToString,
+  isIntLike,
+  isFloatLike,
+  isNumericType,
+  intRangeContains,
+  floatRangeContains,
+} from "./frontmatter/types.js";
 export { parseFrontmatter, stripFrontmatter } from "./frontmatter/yaml.js";
 export {
   interpolatePathStr,
@@ -35,7 +42,10 @@ export {
   TYPE_STR,
   TYPE_BOOL,
   TYPE_INT,
+  TYPE_INT_RANGE,
+  TYPE_INT_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_LIST,
   TYPE_STRUCT,
   TYPE_ENUM,

@@ -120,8 +120,6 @@ interface EnvTestCase {
   expected_error?: string;
 }
 
-
-
 function joinLines(lines: string[]): string {
   return lines.join("\n");
 }
@@ -142,7 +140,12 @@ function getTemplateSrc(tc: InlineTmplTestCase): string {
 function matchesError(err: unknown, expected: string): boolean {
   // Both WASM and TS throw real Error objects; the string branch is kept as a
   // defensive fallback for any legacy path.
-  const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+  const msg =
+    typeof err === "string"
+      ? err
+      : err instanceof Error
+        ? err.message
+        : String(err);
   const name = err instanceof Error ? err.name : "";
   const msgLower = msg.toLowerCase();
   const nameLower = name.toLowerCase();

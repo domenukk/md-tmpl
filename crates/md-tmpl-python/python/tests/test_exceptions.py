@@ -264,3 +264,63 @@ class TestTypedErrorPayloads:
             "int",
             "str",
         )
+
+    def test_assertion_arithmetic_and_test_matrix(self) -> None:
+        """AssertionFailedError, TemplateArithmeticError, and test_matrix APIs."""
+        from md_tmpl import AssertionFailedError, TemplateArithmeticError
+
+        tmpl = Template.from_source(textwrap.dedent("""\
+            ---
+            params:
+              - x = int(1..=10)
+              - denom = int
+
+            test-defaults:
+              - denom = 2
+
+            test-matrix:
+              - { x = 4 }
+              - { x = 8, denom = 4 }
+            ---
+            > {% assert x / denom >= 2 : "ratio too small for {{ x }}/{{ denom }}" %}
+
+            {{ x }}:{{ denom }}"""))
+
+        assert tmpl.test_matrix_len() == 2
+        assert tmpl.render_test_point(0) == "4:2"
+        assert tmpl.render_test_point(1) == "8:4"
+        with pytest.raises(TemplateError):
+            tmpl.render_test_point(2)
+
+        with pytest.raises(AssertionFailedError) as assert_exc:
+            tmpl.render(x=2, denom=2)
+        assert assert_exc.value.kind == "assertion_failed"
+        assert assert_exc.value.condition == "x / denom >= 2"
+        assert assert_exc.value.assertion_message == "ratio too small for 2/2"
+
+        with pytest.raises(TemplateArithmeticError) as arith_exc:
+            tmpl.render(x=4, denom=0)
+        assert arith_exc.value.kind == "arithmetic_error"
+
+    def test_template_helper_exposes_test_matrix_methods(self, tmp_path: Path) -> None:
+        """The md_tmpl.template() convenience wrapper exposes test_matrix APIs."""
+        import md_tmpl
+
+        tmpl_file = tmp_path / "matrix.tmpl.md"
+        tmpl_file.write_text(
+            textwrap.dedent("""\
+                ---
+                params:
+                  - bits = int enum(8, 16)
+
+                test-matrix:
+                  - { bits = 8 }
+                  - { bits = 16 }
+                ---
+                bits={{ bits }}"""),
+            encoding="utf-8",
+        )
+        helper = md_tmpl.template(tmpl_file)
+        assert helper.test_matrix_len() == 2
+        assert helper.render_test_point(0) == "bits=8"
+        assert helper.render_test_point(1) == "bits=16"

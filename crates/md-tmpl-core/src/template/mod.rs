@@ -123,6 +123,8 @@ pub struct Template {
     has_defaults: bool,
     /// Pre-computed: true if any declared variable (or nested field) is `Option`.
     has_options: bool,
+    /// Pre-computed: true if any declared variable (or nested field) is `Float` or `FloatRange`.
+    has_float_params: bool,
     /// Monotonic even identifier for fast `Context` validation caching.
     validation_token: usize,
     /// Constants defined in this template.
@@ -140,6 +142,8 @@ pub struct Template {
     /// Declared parameter sanitization (block notices resolved), used when this template
     /// is included as a `tmpl(...)` handle: its parameters then take the caller's trust.
     declared_sanitize: Arc<compiled::DeclaredSanitize>,
+    /// Pre-merged compile-time verification points from `test-defaults:` and `test-matrix:`.
+    test_points: Arc<[Vec<(String, Value)>]>,
 }
 
 impl core::fmt::Debug for Template {
@@ -173,6 +177,7 @@ impl Clone for Template {
             ),
             has_defaults: self.has_defaults,
             has_options: self.has_options,
+            has_float_params: self.has_float_params,
             validation_token: self.validation_token,
             consts: self.consts.clone(),
             imported_consts: self.imported_consts.clone(),
@@ -181,6 +186,7 @@ impl Clone for Template {
             env_values: self.env_values.clone(),
             declared_names: self.declared_names.clone(),
             declared_sanitize: self.declared_sanitize.clone(),
+            test_points: self.test_points.clone(),
         }
     }
 }
@@ -210,6 +216,8 @@ pub(crate) struct CachedTemplateData {
     pub description: Option<String>,
     /// Declared parameter sanitization (block notices resolved).
     pub declared_sanitize: Arc<compiled::DeclaredSanitize>,
+    /// Pre-merged verification points from `test-defaults:` and `test-matrix:`.
+    pub test_points: Arc<[Vec<(String, Value)>]>,
 }
 
 /// Pre-compiled template data for compile-time macro integration.
@@ -235,6 +243,33 @@ pub struct PrecompiledTemplateData<'a> {
     pub description: Option<&'a str>,
     /// Declared parameter sanitization (block notices resolved).
     pub declared_sanitize: &'a [(&'a str, crate::types::SanitizeSpec)],
+    /// Pre-merged verification points from `test-defaults:` and `test-matrix:`.
+    pub test_points: &'a [&'a [(&'a str, crate::value::Value)]],
+}
+
+pub(crate) fn build_test_points(fm: &Frontmatter) -> Arc<[Vec<(String, Value)>]> {
+    if fm.test_matrix.is_empty() && fm.test_defaults.is_empty() {
+        return Arc::from([]);
+    }
+    let rows: Vec<Vec<(String, Value)>> = if fm.test_matrix.is_empty() {
+        alloc::vec![fm.test_defaults.clone()]
+    } else {
+        fm.test_matrix
+            .iter()
+            .map(|row| {
+                let mut merged = fm.test_defaults.clone();
+                for (k, v) in row {
+                    if let Some(slot) = merged.iter_mut().find(|(ek, _)| ek == k) {
+                        slot.1 = v.clone();
+                    } else {
+                        merged.push((k.clone(), v.clone()));
+                    }
+                }
+                merged
+            })
+            .collect()
+    };
+    Arc::from(rows)
 }
 
 fn build_declared_names(
@@ -259,11 +294,8 @@ impl Template {
     /// Returns [`TemplateError::Io`] if the file cannot be read.
     #[cfg(feature = "std")]
     pub fn from_file(path: &Path) -> Result<Self, TemplateError> {
-        let mut source = std::fs::read_to_string(path)?;
-        // Normalize CRLF → LF for cross-platform consistency.
-        if source.contains('\r') {
-            source = source.replace("\r\n", "\n");
-        }
+        let raw = std::fs::read_to_string(path)?;
+        let source = crate::consts::normalize_line_endings(&raw);
         let (tmpl, _fm) =
             Self::compile_from_source(&source, Some(path.parent().unwrap_or(Path::new("."))))?;
         Ok(tmpl)
@@ -275,12 +307,7 @@ impl Template {
     ///
     /// Returns [`TemplateError::Syntax`] if the body contains a syntax error.
     pub fn from_source(source: &str) -> Result<Self, TemplateError> {
-        // Normalize CRLF → LF for cross-platform consistency.
-        let source = if source.contains('\r') {
-            alloc::borrow::Cow::Owned(source.replace("\r\n", "\n"))
-        } else {
-            alloc::borrow::Cow::Borrowed(source)
-        };
+        let source = crate::consts::normalize_line_endings(source);
         #[cfg(feature = "std")]
         let (tmpl, _fm) = Self::compile_from_source(&source, None)?;
         #[cfg(not(feature = "std"))]
@@ -316,13 +343,7 @@ impl Template {
         source: &str,
         options: CompileOptions<'_>,
     ) -> Result<(Self, Frontmatter), TemplateError> {
-        // Normalize CRLF → LF so templates read on Windows produce identical
-        // output to Unix.  Uses `Cow` to avoid allocation when no `\r` present.
-        let source = if source.contains('\r') {
-            alloc::borrow::Cow::Owned(source.replace("\r\n", "\n"))
-        } else {
-            alloc::borrow::Cow::Borrowed(source)
-        };
+        let source = crate::consts::normalize_line_endings(source);
         #[cfg(feature = "std")]
         return Self::compile_inner(&source, options.base_dir, options.allow_unused, options.env);
         #[cfg(not(feature = "std"))]
@@ -354,11 +375,8 @@ impl Template {
         path: &Path,
         options: CompileOptions<'_>,
     ) -> Result<(Self, Frontmatter), TemplateError> {
-        let mut source = std::fs::read_to_string(path)?;
-        // Normalize CRLF → LF for cross-platform consistency.
-        if source.contains('\r') {
-            source = source.replace("\r\n", "\n");
-        }
+        let raw = std::fs::read_to_string(path)?;
+        let source = crate::consts::normalize_line_endings(&raw);
         let base_dir = options.base_dir.or_else(|| path.parent());
         Self::compile_inner(&source, base_dir, options.allow_unused, options.env)
     }
@@ -409,6 +427,7 @@ impl Template {
 
         let has_defaults = fm.declarations.iter().any(|d| d.default_value.is_some());
         let has_options = fm.declarations.iter().any(|d| d.var_type.contains_option());
+        let has_float_params = fm.declarations.iter().any(|d| d.var_type.contains_float());
         let mut consts: HashMap<String, Value> = fm
             .consts
             .iter()
@@ -433,6 +452,7 @@ impl Template {
             &fm.param_sanitize,
             fm.sanitize_notice.as_deref(),
         ));
+        let test_points = build_test_points(&fm);
         let tmpl = Self {
             body,
             name: fm.name.clone(),
@@ -447,6 +467,7 @@ impl Template {
             ),
             has_defaults,
             has_options,
+            has_float_params,
             validation_token: next_validation_token(),
             consts: Arc::new(consts),
             imported_consts: Arc::new(fm.imported_consts.clone()),
@@ -454,7 +475,9 @@ impl Template {
             env_values,
             declared_names,
             declared_sanitize,
+            test_points,
         };
+        tmpl.verify_test_matrix()?;
         Ok((tmpl, fm))
     }
 
@@ -492,6 +515,7 @@ impl Template {
 
         let has_defaults = fm.declarations.iter().any(|d| d.default_value.is_some());
         let has_options = fm.declarations.iter().any(|d| d.var_type.contains_option());
+        let has_float_params = fm.declarations.iter().any(|d| d.var_type.contains_float());
         let mut consts: HashMap<String, Value> = fm
             .consts
             .iter()
@@ -512,6 +536,7 @@ impl Template {
             &fm.param_sanitize,
             fm.sanitize_notice.as_deref(),
         ));
+        let test_points = build_test_points(&fm);
         let tmpl = Self {
             body,
             name: fm.name.clone(),
@@ -525,13 +550,16 @@ impl Template {
             ),
             has_defaults,
             has_options,
+            has_float_params,
             validation_token: next_validation_token(),
             consts: Arc::new(consts),
             imported_consts: Arc::new(fm.imported_consts.clone()),
             estimated_capacity,
             declared_names,
             declared_sanitize,
+            test_points,
         };
+        tmpl.verify_test_matrix()?;
         Ok((tmpl, fm))
     }
 
@@ -551,6 +579,10 @@ impl Template {
             .declared_variables
             .iter()
             .any(|d| d.var_type.contains_option());
+        let has_float_params = data
+            .declared_variables
+            .iter()
+            .any(|d| d.var_type.contains_float());
         let estimated_capacity = compiled::render::estimate_output_capacity(&data.segments);
         let declared_names = build_declared_names(&data.declared_variables, &data.consts);
         Self {
@@ -567,6 +599,7 @@ impl Template {
             ),
             has_defaults,
             has_options,
+            has_float_params,
             validation_token: next_validation_token(),
             consts: data.consts,
             imported_consts: data.imported_consts,
@@ -574,6 +607,7 @@ impl Template {
             env_values: alloc::sync::Arc::from([]),
             declared_names,
             declared_sanitize: data.declared_sanitize,
+            test_points: data.test_points,
         }
     }
 
@@ -609,9 +643,22 @@ impl Template {
             .declared_variables
             .iter()
             .any(|d| d.var_type.contains_option());
+        let has_float_params = data
+            .declared_variables
+            .iter()
+            .any(|d| d.var_type.contains_float());
         let segments: Arc<[Segment]> = Arc::from(data.segments);
         let estimated_capacity = compiled::render::estimate_output_capacity(&segments);
         let declared_names = build_declared_names(data.declared_variables, &const_map);
+        let test_points: Arc<[Vec<(String, Value)>]> = data
+            .test_points
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(k, v)| ((*k).to_string(), v.clone()))
+                    .collect()
+            })
+            .collect();
         Self {
             body: String::new(),
             name: data.name.map(String::from),
@@ -627,6 +674,7 @@ impl Template {
             ),
             has_defaults,
             has_options,
+            has_float_params,
             validation_token: next_validation_token(),
             consts: Arc::new(const_map),
             imported_consts: Arc::new(imported_const_map),
@@ -635,6 +683,7 @@ impl Template {
             env_values: alloc::sync::Arc::from([]),
             declared_names,
             declared_sanitize: Arc::new(declared_sanitize),
+            test_points,
         }
     }
 
@@ -726,6 +775,45 @@ impl Template {
         }
         ctx.validated_token
             .store(target_tok, core::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Returns the number of compile-time verification points declared by
+    /// `test-matrix:` (or `1` when only `test-defaults:` is provided).
+    #[must_use]
+    pub fn test_matrix_len(&self) -> usize {
+        self.test_points.len()
+    }
+
+    /// Render the `index`-th verification point declared by `test-matrix:` / `test-defaults:`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TemplateError::Syntax`] if `index >= self.test_matrix_len()`,
+    /// or any rendering error produced for that point.
+    pub fn render_test_point(&self, index: usize) -> Result<String, TemplateError> {
+        let Some(point) = self.test_points.get(index) else {
+            return Err(TemplateError::syntax(format!(
+                "test matrix index {index} out of bounds (template declares {} test point(s))",
+                self.test_points.len()
+            )));
+        };
+        let mut ctx = Context::with_capacity(point.len());
+        for (k, v) in point {
+            ctx.set(k.as_str(), v.clone());
+        }
+        self.render_ctx(&ctx)
+    }
+
+    /// Verify every declared `test-matrix:` / `test-defaults:` point by rendering it once.
+    pub(crate) fn verify_test_matrix(&self) -> Result<(), TemplateError> {
+        for idx in 0..self.test_points.len() {
+            if let Err(err) = self.render_test_point(idx) {
+                return Err(TemplateError::syntax(format!(
+                    "test-matrix[{idx}] failed: {err}"
+                )));
+            }
+        }
         Ok(())
     }
 

@@ -25,7 +25,9 @@ params:
   - name = str
 ---
 Hello {{ name }}!`;
-    const wasmResult = WasmTemplate.fromSource(source).render({ name: "world" });
+    const wasmResult = WasmTemplate.fromSource(source).render({
+      name: "world",
+    });
     const tsResult = TsTemplate.fromSource(source).render({ name: "world" });
     assert.equal(wasmResult, tsResult);
   });
@@ -87,10 +89,9 @@ params: []
 Static`,
     );
     t.free();
-    assert.throws(
-      () => { t.free(); },
-      /null pointer/,
-    );
+    assert.throws(() => {
+      t.free();
+    }, /null pointer/);
   });
 });
 
@@ -151,7 +152,10 @@ params:
       const msg = String(err).toLowerCase();
       // Should mention something about type or int/str
       assert.ok(
-        msg.includes("type") || msg.includes("int") || msg.includes("str") || msg.includes("mismatch"),
+        msg.includes("type") ||
+          msg.includes("int") ||
+          msg.includes("str") ||
+          msg.includes("mismatch"),
         `Error should mention type info, got: ${err}`,
       );
     }
@@ -221,7 +225,10 @@ params:
 ---
 Hello {{ name }}!`,
     );
-    expectError(() => t.render({ name: "world", extra: "oops" }), "extra_params");
+    expectError(
+      () => t.render({ name: "world", extra: "oops" }),
+      "extra_params",
+    );
   });
 
   it("panic -> name 'panic'", () => {

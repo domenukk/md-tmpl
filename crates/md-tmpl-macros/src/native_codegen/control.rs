@@ -338,7 +338,9 @@ fn codegen_truthy(
                 }).is_empty()
             })
         }
-        ConditionOperand::Filtered { .. } => {
+        ConditionOperand::Filtered { .. }
+        | ConditionOperand::Neg(_)
+        | ConditionOperand::BinOp { .. } => {
             let op_val = codegen_operand_typed(operand, scope, counter)?;
             match op_val {
                 TypedOperand::Bool(e) => Some(e),
@@ -467,6 +469,7 @@ pub(super) fn codegen_operand_typed(
         ConditionOperand::Filtered { base, filters } => {
             codegen_filtered_operand_typed(base, filters, scope, counter)
         }
+        ConditionOperand::Neg(_) | ConditionOperand::BinOp { .. } => None,
         ConditionOperand::Path { path, filters } => {
             codegen_path_operand_typed(path, filters, scope)
         }

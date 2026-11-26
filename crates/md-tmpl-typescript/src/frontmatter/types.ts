@@ -11,7 +11,10 @@ import {
   TYPE_BOOL,
   TYPE_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_INT,
+  TYPE_INT_ENUM,
+  TYPE_INT_RANGE,
   TYPE_LIST,
   TYPE_OPTION,
   TYPE_SCALAR_LIST,
@@ -40,7 +43,20 @@ export type VarType =
   | { kind: typeof TYPE_STR }
   | { kind: typeof TYPE_BOOL }
   | { kind: typeof TYPE_INT }
+  | {
+      kind: typeof TYPE_INT_RANGE;
+      min: number;
+      max: number;
+      inclusiveMax: boolean;
+    }
+  | { kind: typeof TYPE_INT_ENUM; values: readonly number[] }
   | { kind: typeof TYPE_FLOAT }
+  | {
+      kind: typeof TYPE_FLOAT_RANGE;
+      min: number;
+      max: number;
+      inclusiveMax: boolean;
+    }
   | { kind: typeof TYPE_LIST; fields: readonly VarDecl[] }
   | { kind: typeof TYPE_SCALAR_LIST; elementType: VarType }
   | { kind: typeof TYPE_STRUCT; fields: readonly VarDecl[] }
@@ -106,6 +122,10 @@ export interface Frontmatter {
   /** Type alias names declared locally in this frontmatter block (excluding inherited parent aliases). */
   readonly localTypeAliasNames?: ReadonlySet<string>;
   readonly bodyStartLine?: number;
+  /** Compile-time verification default bindings from `test-defaults:`. */
+  readonly testDefaults?: readonly (readonly [string, Value])[];
+  /** Compile-time verification rows from `test-matrix:`. */
+  readonly testMatrix?: readonly (readonly (readonly [string, Value])[])[];
 }
 
 /** An import declaration. */
@@ -119,6 +139,52 @@ export interface ImportDecl {
 // Formatting
 // ---------------------------------------------------------------------------
 
+/** Returns true when `vt` is an integer type (`int`, `int(lo..=hi)`, or `int enum(...)`). */
+export function isIntLike(vt: VarType): boolean {
+  return (
+    vt.kind === TYPE_INT ||
+    vt.kind === TYPE_INT_RANGE ||
+    vt.kind === TYPE_INT_ENUM
+  );
+}
+
+/** Returns true when `vt` is a float type (`float` or `float(lo..=hi)`). */
+export function isFloatLike(vt: VarType): boolean {
+  return vt.kind === TYPE_FLOAT || vt.kind === TYPE_FLOAT_RANGE;
+}
+
+/** Returns true when `vt` is numeric (`int`-like or `float`-like). */
+export function isNumericType(vt: VarType): boolean {
+  return isIntLike(vt) || isFloatLike(vt);
+}
+
+/** Returns true when integer `n` lies inside an `int(lo..=hi)` / `int(lo..hi)` range. */
+export function intRangeContains(
+  range: { min: number; max: number; inclusiveMax: boolean },
+  n: number,
+): boolean {
+  if (!Number.isInteger(n)) return false;
+  return range.inclusiveMax
+    ? n >= range.min && n <= range.max
+    : n >= range.min && n < range.max;
+}
+
+/** Returns true when finite float `f` lies inside a `float(lo..=hi)` / `float(lo..hi)` range. */
+export function floatRangeContains(
+  range: { min: number; max: number; inclusiveMax: boolean },
+  f: number,
+): boolean {
+  if (!Number.isFinite(f)) return false;
+  return range.inclusiveMax
+    ? f >= range.min && f <= range.max
+    : f >= range.min && f < range.max;
+}
+
+function fmtFloatBound(v: number): string {
+  const s = String(v);
+  return s.includes(".") || s.includes("e") || s.includes("E") ? s : `${s}.0`;
+}
+
 /** Format a VarType as a string (for declarations output). */
 export function varTypeToString(vt: VarType): string {
   switch (vt.kind) {
@@ -127,6 +193,12 @@ export function varTypeToString(vt: VarType): string {
     case TYPE_INT:
     case TYPE_FLOAT:
       return vt.kind;
+    case TYPE_INT_RANGE:
+      return `int(${String(vt.min)}${vt.inclusiveMax ? "..=" : ".."}${String(vt.max)})`;
+    case TYPE_INT_ENUM:
+      return `int enum(${vt.values.map(String).join(", ")})`;
+    case TYPE_FLOAT_RANGE:
+      return `float(${fmtFloatBound(vt.min)}${vt.inclusiveMax ? "..=" : ".."}${fmtFloatBound(vt.max)})`;
     case TYPE_LIST:
       if (vt.fields.length === 0) return "list()";
       return `list(${vt.fields.map((f) => `${f.name} = ${varTypeToString(f.varType)}`).join(", ")})`;

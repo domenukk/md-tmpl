@@ -32,8 +32,25 @@ pub(super) fn walk_segments(
     errors: &mut Vec<String>,
     visited: &mut HashSet<String>,
 ) {
+    let mut restored_narrowings: Vec<(String, Option<VarType>)> = Vec::new();
     for seg in segments {
         walk_segment(seg, env, errors, visited);
+        if let Segment::Assert { condition, .. } = seg {
+            for (path_str, inner_ty) in extract_all_has_narrowings(condition, env) {
+                let prev = env.narrow(&path_str, inner_ty);
+                restored_narrowings.push((path_str, prev));
+            }
+        }
+    }
+    for (path_str, prev) in restored_narrowings.into_iter().rev() {
+        match prev {
+            Some(ty) => {
+                env.narrow(&path_str, ty);
+            }
+            None => {
+                env.unnarrow(&path_str);
+            }
+        }
     }
 }
 
@@ -49,6 +66,12 @@ fn walk_segment(
             for s in segs {
                 walk_segment(s, env, errors, visited);
             }
+        }
+        Segment::Assert {
+            condition, message, ..
+        } => {
+            validate_condition(condition, env, errors);
+            walk_segments(message, env, errors, visited);
         }
 
         Segment::Expr { expr, filters, .. } => {

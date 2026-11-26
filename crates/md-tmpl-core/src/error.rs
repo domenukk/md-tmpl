@@ -71,12 +71,42 @@ pub enum TemplateError {
     /// Template rendering halted by an explicit `{% panic(...) %}` statement.
     #[error("template panic: {0}")]
     Panic(String),
+
+    /// A `{% assert COND : "message" %}` guard evaluated to `false` at render time.
+    #[error("assertion failed ({condition}): {message}")]
+    AssertionFailed {
+        /// The raw assertion condition expression that evaluated to `false`.
+        condition: String,
+        /// The rendered diagnostic message from the assertion.
+        message: String,
+    },
+
+    /// Checked arithmetic failed at render time (division/modulo by zero, integer overflow,
+    /// or non-finite floating-point result).
+    #[error("arithmetic error: {0}")]
+    ArithmeticError(String),
 }
 
 impl TemplateError {
     /// Create a [`Panic`](Self::Panic) error from any string-like value.
     pub(crate) fn panic(msg: impl Into<String>) -> Self {
         Self::Panic(msg.into())
+    }
+
+    /// Create an [`AssertionFailed`](Self::AssertionFailed) error.
+    pub(crate) fn assertion_failed(
+        condition: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::AssertionFailed {
+            condition: condition.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Create an [`ArithmeticError`](Self::ArithmeticError) error.
+    pub(crate) fn arithmetic(msg: impl Into<String>) -> Self {
+        Self::ArithmeticError(msg.into())
     }
 
     /// Create a [`Syntax`](Self::Syntax) error from any string-like value.
@@ -107,6 +137,8 @@ impl TemplateError {
             Self::DeclarationsMutated { .. } => ErrorKind::DeclarationsMutated,
             Self::ExtraParams(_) => ErrorKind::ExtraParams,
             Self::Panic(_) => ErrorKind::Panic,
+            Self::AssertionFailed { .. } => ErrorKind::AssertionFailed,
+            Self::ArithmeticError(_) => ErrorKind::ArithmeticError,
         }
     }
 }
@@ -140,6 +172,10 @@ pub enum ErrorKind {
     ExtraParams,
     /// Explicit `{% panic(...) %}`. See [`TemplateError::Panic`].
     Panic,
+    /// Explicit `{% assert COND : "message" %}` failed. See [`TemplateError::AssertionFailed`].
+    AssertionFailed,
+    /// Checked arithmetic failed at render time. See [`TemplateError::ArithmeticError`].
+    ArithmeticError,
 }
 
 impl ErrorKind {
@@ -160,6 +196,8 @@ impl ErrorKind {
             Self::DeclarationsMutated => "declarations_mutated",
             Self::ExtraParams => "extra_params",
             Self::Panic => "panic",
+            Self::AssertionFailed => "assertion_failed",
+            Self::ArithmeticError => "arithmetic_error",
         }
     }
 }
@@ -192,8 +230,12 @@ pub struct ErrorDetails<'a> {
     pub filter: Option<&'a str>,
     /// [`ErrorKind::IncludeNotFound`]: the include path that could not be resolved.
     pub include: Option<&'a str>,
-    /// [`ErrorKind::DeclarationsMutated`]: description of what changed.
+    /// [`ErrorKind::DeclarationsMutated`] / [`ErrorKind::ArithmeticError`]: detail message.
     pub details: Option<&'a str>,
+    /// [`ErrorKind::AssertionFailed`]: the failing condition expression.
+    pub condition: Option<&'a str>,
+    /// [`ErrorKind::AssertionFailed`]: the rendered assertion message.
+    pub message: Option<&'a str>,
 }
 
 impl TemplateError {
@@ -225,6 +267,13 @@ impl TemplateError {
             Self::UnknownFilter(name) => d.filter = Some(name),
             Self::IncludeNotFound(path) => d.include = Some(path),
             Self::DeclarationsMutated { details } => d.details = Some(details),
+            Self::AssertionFailed { condition, message } => {
+                d.condition = Some(condition);
+                d.message = Some(message);
+            }
+            Self::ArithmeticError(details) => {
+                d.details = Some(details);
+            }
         }
         d
     }
@@ -289,30 +338,13 @@ impl From<String> for SyntaxError {
     }
 }
 
-/// Compute the Levenshtein edit distance between two strings.
+/// Compute the Optimal String Alignment (Damerau-Levenshtein) edit distance between two strings.
 ///
-/// Returns the minimum number of single-character edits (insertions,
-/// deletions, or substitutions) required to transform `a` into `b`.
+/// Counts single-character insertions, deletions, substitutions, and adjacent transpositions
+/// (e.g. `"naem"` → `"name"` = 1). Delegates to [`tmpl_core::suggest::edit_distance_bounded`].
 pub(crate) fn levenshtein_distance(a: &str, b: &str) -> usize {
-    let a_len = a.len();
-    let b_len = b.len();
-    if a_len == 0 {
-        return b_len;
-    }
-    if b_len == 0 {
-        return a_len;
-    }
-    let mut prev: Vec<usize> = (0..=b_len).collect();
-    let mut curr = vec![0; b_len + 1];
-    for (i, ca) in a.chars().enumerate() {
-        curr[0] = i + 1;
-        for (j, cb) in b.chars().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(curr[j] + 1);
-        }
-        core::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b_len]
+    let max = a.chars().count().max(b.chars().count());
+    tmpl_core::suggest::edit_distance_bounded(a, b, max)
 }
 
 /// Return the largest valid UTF-8 character boundary `<= max_bytes` in `s`.

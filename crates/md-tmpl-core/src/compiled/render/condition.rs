@@ -84,8 +84,10 @@ pub(super) fn decompose_f64(f: f64) -> (u64, bool, bool) {
 
     if exp >= 52 {
         // All mantissa bits are integer; no fractional part.
+        // `full_mantissa` has bit 52 set, so shifting left by >= 12 overflows `u64`
+        // (i.e. `|f| >= 2^64`, strictly beyond `[i64::MIN, i64::MAX]`).
         let shift = exp - 52;
-        if shift >= 64 {
+        if shift >= 12 {
             (u64::MAX, false, negative) // overflow; handled via i128 above
         } else {
             (full_mantissa << shift, false, negative)
@@ -110,6 +112,17 @@ fn partial_cmp_values(a: &Value, b: &Value) -> Option<core::cmp::Ordering> {
         (Value::Int(x), Value::Float(y)) => cmp_int_float(*x, *y),
         (Value::Float(x), Value::Int(y)) => cmp_int_float(*y, *x).map(core::cmp::Ordering::reverse),
         _ => None,
+    }
+}
+
+/// Equality comparison consistent with IEEE-754 numeric ordering (`-0.0 == 0.0`, `2 == 2.0`),
+/// falling back to [`Value::eq`] for non-numeric types.
+fn values_equal(a: &Value, b: &Value) -> bool {
+    if matches!(a, Value::Int(_) | Value::Float(_)) && matches!(b, Value::Int(_) | Value::Float(_))
+    {
+        partial_cmp_values(a, b) == Some(core::cmp::Ordering::Equal)
+    } else {
+        a == b
     }
 }
 
@@ -150,8 +163,8 @@ pub(crate) fn eval_condition(
             let left_val = left.resolve(scope)?;
             let right_val = right.resolve(scope)?;
             let result = match op {
-                ComparisonOp::Eq => *left_val == *right_val,
-                ComparisonOp::Ne => *left_val != *right_val,
+                ComparisonOp::Eq => values_equal(&left_val, &right_val),
+                ComparisonOp::Ne => !values_equal(&left_val, &right_val),
                 ComparisonOp::Le => partial_cmp_values(&left_val, &right_val)
                     .is_some_and(core::cmp::Ordering::is_le),
                 ComparisonOp::Ge => partial_cmp_values(&left_val, &right_val)

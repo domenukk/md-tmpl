@@ -38,6 +38,8 @@ echo "╚═══════════════════════�
 echo ""
 
 echo "── Compile checks (host) ─────────────────────────"
+check "tmpl-core no_std (bare)"           check -p tmpl-core --no-default-features
+check "tmpl-core std (default)"           check -p tmpl-core
 check "no_std (bare)"                     check -p "$CRATE" --no-default-features
 check "no_std + serde"                    check -p "$CRATE" --no-default-features --features serde
 check "no_std + macros"                   check -p "$CRATE" --no-default-features --features macros
@@ -50,6 +52,7 @@ check "all features"                      check -p "$CRATE" --all-features
 echo ""
 echo "── True no_std target (thumbv7em-none-eabihf) ───"
 NO_STD_TARGET="thumbv7em-none-eabihf"
+check "tmpl-core no_std target"           build -p tmpl-core --no-default-features --target "$NO_STD_TARGET"
 check "no_std target (bare)"              build -p "$CRATE" --no-default-features --target "$NO_STD_TARGET"
 check "no_std target + serde"             build -p "$CRATE" --no-default-features --features serde --target "$NO_STD_TARGET"
 check "no_std target + macros"            build -p "$CRATE" --no-default-features --features macros --target "$NO_STD_TARGET"

@@ -403,7 +403,12 @@ Skills:
 // ---------------------------------------------------------------------------
 
 const simpleParams: Record<string, unknown> = { name: "world" };
-const multiParams: Record<string, unknown> = { name: "Alice", count: 42, score: 9.5, enabled: true };
+const multiParams: Record<string, unknown> = {
+  name: "Alice",
+  count: 42,
+  score: 9.5,
+  enabled: true,
+};
 const list2Params: Record<string, unknown> = {
   tasks: [
     { title: "Task A", priority: "High" },
@@ -417,7 +422,9 @@ const list20Params: Record<string, unknown> = {
   })),
 };
 const condParams: Record<string, unknown> = { level: 2, name: "Alice" };
-const enumParams: Record<string, unknown> = { outcome: { __kind__: "Confirmed", evidence: "proof found" } };
+const enumParams: Record<string, unknown> = {
+  outcome: { __kind__: "Confirmed", evidence: "proof found" },
+};
 const defaultsParams: Record<string, unknown> = { name: "World" }; // greeting, suffix, lang use defaults
 const complexParams: Record<string, unknown> = {
   config: { db: { host: "localhost", port: 5432 }, retries: 3 },
@@ -541,8 +548,12 @@ const scenarios: ScenarioConfig[] = [
   // Parse-only
   {
     name: "parse simple",
-    wasm: () => { WasmTemplate.fromSource(SIMPLE_SRC); },
-    ts: () => { TsTemplate.fromSource(SIMPLE_SRC); },
+    wasm: () => {
+      WasmTemplate.fromSource(SIMPLE_SRC);
+    },
+    ts: () => {
+      TsTemplate.fromSource(SIMPLE_SRC);
+    },
   },
   // Render benchmarks (pre-compiled template)
   {
@@ -663,12 +674,18 @@ const COL = {
 function printHeader(): void {
   const hdr =
     "Scenario".padEnd(COL.name) +
-    " | " + "Engine".padEnd(COL.engine) +
-    " | " + pad("Median", COL.median) +
-    " | " + pad("Mean", COL.mean) +
-    " | " + pad("p95", COL.p95) +
-    " | " + pad("Stddev", COL.stddev) +
-    " | " + pad("Ops/sec", COL.ops);
+    " | " +
+    "Engine".padEnd(COL.engine) +
+    " | " +
+    pad("Median", COL.median) +
+    " | " +
+    pad("Mean", COL.mean) +
+    " | " +
+    pad("p95", COL.p95) +
+    " | " +
+    pad("Stddev", COL.stddev) +
+    " | " +
+    pad("Ops/sec", COL.ops);
   console.log(hdr);
   console.log("-".repeat(hdr.length));
 }
@@ -676,12 +693,18 @@ function printHeader(): void {
 function printRow(name: string, engine: string, stats: BenchmarkStats): void {
   console.log(
     name.padEnd(COL.name) +
-    " | " + engine.padEnd(COL.engine) +
-    " | " + pad(fmtTime(stats.median), COL.median) +
-    " | " + pad(fmtTime(stats.mean), COL.mean) +
-    " | " + pad(fmtTime(stats.p95), COL.p95) +
-    " | " + pad(fmtTime(stats.stddev), COL.stddev) +
-    " | " + pad(fmtOps(stats.opsPerSec), COL.ops),
+      " | " +
+      engine.padEnd(COL.engine) +
+      " | " +
+      pad(fmtTime(stats.median), COL.median) +
+      " | " +
+      pad(fmtTime(stats.mean), COL.mean) +
+      " | " +
+      pad(fmtTime(stats.p95), COL.p95) +
+      " | " +
+      pad(fmtTime(stats.stddev), COL.stddev) +
+      " | " +
+      pad(fmtOps(stats.opsPerSec), COL.ops),
   );
 }
 
@@ -695,9 +718,13 @@ function printDelta(wasmStats: BenchmarkStats, tsStats: BenchmarkStats): void {
 }
 
 console.log("");
-console.log("╔══════════════════════════════════════════════════════════════════╗");
+console.log(
+  "╔══════════════════════════════════════════════════════════════════╗",
+);
 console.log("║     md-tmpl — WASM vs TypeScript Microbenchmarks       ║");
-console.log("╚══════════════════════════════════════════════════════════════════╝");
+console.log(
+  "╚══════════════════════════════════════════════════════════════════╝",
+);
 console.log("");
 console.log(`Platform: ${process.platform} ${process.arch}`);
 console.log(`Node.js:  ${process.version}`);
@@ -722,29 +749,49 @@ for (const scenario of scenarios) {
     const tsTmpl = scenario.setup(TsTemplate);
     const jsonStr = scenario.jsonParams;
     const params = scenario.params ?? {};
-    wasmFn = () => { wasmTmpl.renderJson(jsonStr); };
-    tsFn = () => { tsTmpl.render(params); };
+    wasmFn = () => {
+      wasmTmpl.renderJson(jsonStr);
+    };
+    tsFn = () => {
+      tsTmpl.render(params);
+    };
   } else if (scenario.setup && scenario.params) {
     // Render benchmark
     const wasmTmpl = scenario.setup(WasmTemplate);
     const tsTmpl = scenario.setup(TsTemplate);
     const params = scenario.params;
-    wasmFn = () => { wasmTmpl.render(params); };
-    tsFn = () => { tsTmpl.render(params); };
+    wasmFn = () => {
+      wasmTmpl.render(params);
+    };
+    tsFn = () => {
+      tsTmpl.render(params);
+    };
   } else if (scenario.setup && scenario.methodName) {
     // Metadata access
     const wasmTmpl = scenario.setup(WasmTemplate);
     const tsTmpl = scenario.setup(TsTemplate);
     const method = scenario.methodName;
     if (method === "sourceHash") {
-      wasmFn = () => { wasmTmpl.sourceHash(); };
-      tsFn = () => { tsTmpl.sourceHash(); };
+      wasmFn = () => {
+        wasmTmpl.sourceHash();
+      };
+      tsFn = () => {
+        tsTmpl.sourceHash();
+      };
     } else if (method === "declarations") {
-      wasmFn = () => { wasmTmpl.declarations(); };
-      tsFn = () => { tsTmpl.declarations(); };
+      wasmFn = () => {
+        wasmTmpl.declarations();
+      };
+      tsFn = () => {
+        tsTmpl.declarations();
+      };
     } else {
-      wasmFn = () => { wasmTmpl.consts(); };
-      tsFn = () => { tsTmpl.consts(); };
+      wasmFn = () => {
+        wasmTmpl.consts();
+      };
+      tsFn = () => {
+        tsTmpl.consts();
+      };
     }
   } else {
     console.error(`Invalid scenario config: ${scenario.name}`);
@@ -808,11 +855,17 @@ if (tsWins.length > 0) {
 
 console.log("");
 if (geoMean >= 1.2) {
-  console.log("  Recommendation: WASM provides a meaningful performance advantage.");
+  console.log(
+    "  Recommendation: WASM provides a meaningful performance advantage.",
+  );
 } else if (geoMean <= 0.8) {
-  console.log("  Recommendation: Pure-TS is faster overall; WASM overhead dominates.");
+  console.log(
+    "  Recommendation: Pure-TS is faster overall; WASM overhead dominates.",
+  );
 } else {
-  console.log("  Recommendation: Performance is comparable; choose based on bundle-size/portability tradeoffs.");
+  console.log(
+    "  Recommendation: Performance is comparable; choose based on bundle-size/portability tradeoffs.",
+  );
 }
 console.log("");
 
@@ -848,18 +901,24 @@ if (JSON_OUTPUT) {
   }));
 
   console.log(`--- JSON BEGIN ---`);
-  console.log(JSON.stringify({
-    platform: `${process.platform} ${process.arch}`,
-    node: process.version,
-    timestamp: new Date().toISOString(),
-    results: jsonResults,
-    summary: {
-      scenarios: allResults.length,
-      wasm_wins: wasmWins.length,
-      ts_wins: tsWins.length,
-      avg_speedup: avgSpeedup,
-      geo_mean_speedup: geoMean,
-    },
-  }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        platform: `${process.platform} ${process.arch}`,
+        node: process.version,
+        timestamp: new Date().toISOString(),
+        results: jsonResults,
+        summary: {
+          scenarios: allResults.length,
+          wasm_wins: wasmWins.length,
+          ts_wins: tsWins.length,
+          avg_speedup: avgSpeedup,
+          geo_mean_speedup: geoMean,
+        },
+      },
+      null,
+      2,
+    ),
+  );
   console.log(`--- JSON END ---`);
 }

@@ -243,11 +243,14 @@ impl Template {
         compiled::render_segments(&self.segments, &mut scope, self.base_dir.as_deref())
     }
 
-    /// Inject default values for any declared params not present in `ctx`.
+    /// Inject default values for any declared params not present in `ctx` and
+    /// widen integer values supplied to declared `float` / `float(lo..hi)` slots
+    /// (e.g. JS/JSON whole numbers like `1.0` decoded as `Value::Int(1)`).
     ///
-    /// Returns a `Cow::Borrowed` if no defaults needed, avoiding allocation.
+    /// Returns a `Cow::Borrowed` when neither defaults nor promotions apply,
+    /// avoiding allocation on the hot path.
     fn inject_defaults<'a>(&self, ctx: &'a Context) -> alloc::borrow::Cow<'a, Context> {
-        if !self.has_defaults {
+        if !self.has_defaults && !self.has_float_params {
             return alloc::borrow::Cow::Borrowed(ctx);
         }
         let mut owned: Option<Context> = None;
@@ -259,11 +262,104 @@ impl Template {
                     ctx_mut.set(decl.name.clone(), default.clone());
                 }
             }
+            if self.has_float_params && decl.var_type.contains_float() {
+                let promoted = {
+                    let effective = owned.as_ref().unwrap_or(ctx);
+                    effective
+                        .get(&decl.name)
+                        .and_then(|v| promote_declared_floats(v, &decl.var_type))
+                };
+                if let Some(val) = promoted {
+                    let ctx_mut = owned.get_or_insert_with(|| ctx.clone());
+                    ctx_mut.set(decl.name.clone(), val);
+                }
+            }
         }
         match owned {
             Some(ctx) => alloc::borrow::Cow::Owned(ctx),
             None => alloc::borrow::Cow::Borrowed(ctx),
         }
+    }
+}
+
+fn promote_struct_map(
+    map: &crate::compat::HashMap<String, crate::value::Value>,
+    fields: &[crate::types::VarDecl],
+) -> Option<crate::value::Value> {
+    let mut updated: Option<crate::compat::HashMap<String, crate::value::Value>> = None;
+    for f in fields {
+        if !f.var_type.contains_float() {
+            continue;
+        }
+        if let Some(val) = map.get(&f.name)
+            && let Some(promoted) = promote_declared_floats(val, &f.var_type)
+        {
+            updated
+                .get_or_insert_with(|| map.clone())
+                .insert(f.name.clone(), promoted);
+        }
+    }
+    updated.map(|m| crate::value::Value::Struct(alloc::sync::Arc::new(m)))
+}
+
+fn promote_declared_floats(
+    val: &crate::value::Value,
+    vt: &crate::types::VarType,
+) -> Option<crate::value::Value> {
+    match vt {
+        crate::types::VarType::Float | crate::types::VarType::FloatRange(_) => match val {
+            crate::value::Value::Int(n) => {
+                Some(crate::value::Value::Float(crate::filter::i64_to_f64(*n)))
+            }
+            _ => None,
+        },
+        crate::types::VarType::Option(inner) => match val {
+            crate::value::Value::None => None,
+            other => promote_declared_floats(other, inner),
+        },
+        crate::types::VarType::Struct(fields) => {
+            let crate::value::Value::Struct(map) = val else {
+                return None;
+            };
+            promote_struct_map(map, fields)
+        }
+        crate::types::VarType::List(fields) => {
+            let crate::value::Value::List(items) = val else {
+                return None;
+            };
+            let mut changed = false;
+            let promoted: alloc::vec::Vec<crate::value::Value> = items
+                .iter()
+                .map(|item| {
+                    let next = if fields.len() == 1 && fields[0].name.is_empty() {
+                        promote_declared_floats(item, &fields[0].var_type)
+                    } else if let crate::value::Value::Struct(map) = item {
+                        promote_struct_map(map, fields)
+                    } else {
+                        None
+                    };
+                    match next {
+                        Some(v) => {
+                            changed = true;
+                            v
+                        }
+                        None => item.clone(),
+                    }
+                })
+                .collect();
+            changed.then(|| crate::value::Value::List(alloc::sync::Arc::new(promoted)))
+        }
+        crate::types::VarType::Enum(variants) => {
+            let crate::value::Value::Struct(map) = val else {
+                return None;
+            };
+            let Some(crate::value::Value::Str(kind)) = map.get(crate::consts::ENUM_TAG_KEY) else {
+                return None;
+            };
+            let variant = variants.iter().find(|v| v.name == *kind)?;
+            promote_struct_map(map, &variant.fields)
+        }
+        _ => None,
     }
 }
 

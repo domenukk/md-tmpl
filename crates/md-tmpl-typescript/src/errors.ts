@@ -26,7 +26,9 @@ export type ErrorKind =
   | "include_not_found"
   | "declarations_mutated"
   | "extra_params"
-  | "panic";
+  | "panic"
+  | "assertion_failed"
+  | "arithmetic_error";
 
 /** Base class for all template errors. */
 export class TemplateError extends Error {
@@ -168,6 +170,33 @@ export class TemplatePanicError extends TemplateError {
   constructor(message: string) {
     super(`template panic: ${message}`, "panic");
     this.name = "TemplatePanicError";
+  }
+}
+
+/** Raised when a {% assert COND : "message" %} guard evaluates to false. */
+export class AssertionFailedError extends TemplateError {
+  readonly condition: string;
+  readonly assertionMessage: string;
+
+  constructor(condition: string, assertionMessage: string) {
+    super(
+      `assertion failed (${condition}): ${assertionMessage}`,
+      "assertion_failed",
+    );
+    this.name = "AssertionFailedError";
+    this.condition = condition;
+    this.assertionMessage = assertionMessage;
+  }
+}
+
+/** Raised when checked condition arithmetic fails (division by zero, overflow, NaN). */
+export class TemplateArithmeticError extends TemplateError {
+  readonly details: string;
+
+  constructor(details: string) {
+    super(`arithmetic error: ${details}`, "arithmetic_error");
+    this.name = "TemplateArithmeticError";
+    this.details = details;
   }
 }
 

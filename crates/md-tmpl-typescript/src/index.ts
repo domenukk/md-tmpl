@@ -76,6 +76,8 @@ export {
   UndefinedVariableError,
   UnknownFilterError,
   TemplatePanicError,
+  AssertionFailedError,
+  TemplateArithmeticError,
   IncludeNotFoundError,
   DeclarationsMutatedError,
 } from "./errors.js";

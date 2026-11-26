@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod builder_gen;
 mod codegen;
 mod compile;
 mod const_refs;
@@ -469,6 +470,64 @@ pub fn include_template(input: TokenStream) -> TokenStream {
     )
 }
 
+fn build_test_matrix_tokens(
+    fm: &md_tmpl_core::Frontmatter,
+    crate_path: &proc_macro2::TokenStream,
+) -> (Vec<proc_macro2::TokenStream>, proc_macro2::TokenStream) {
+    let merged: Vec<Vec<(String, md_tmpl_core::Value)>> =
+        if fm.test_matrix.is_empty() && fm.test_defaults.is_empty() {
+            Vec::new()
+        } else if fm.test_matrix.is_empty() {
+            vec![fm.test_defaults.clone()]
+        } else {
+            fm.test_matrix
+                .iter()
+                .map(|row| {
+                    let mut row_merged = fm.test_defaults.clone();
+                    for (k, v) in row {
+                        if let Some(slot) = row_merged.iter_mut().find(|(ek, _)| ek == k) {
+                            slot.1 = v.clone();
+                        } else {
+                            row_merged.push((k.clone(), v.clone()));
+                        }
+                    }
+                    row_merged
+                })
+                .collect()
+        };
+    let len = merged.len();
+    let rows: Vec<proc_macro2::TokenStream> = merged
+        .iter()
+        .map(|row| {
+            let entries = row.iter().map(|(k, v)| {
+                let vt = codegen_value(v);
+                quote! { (#k, #vt) }
+            });
+            quote! { &[#(#entries),*] }
+        })
+        .collect();
+    let helpers = if len > 0 {
+        quote! {
+            /// Number of compile-time verified `test-matrix:` / `test-defaults:` points.
+            pub const TEST_MATRIX_LEN: usize = #len;
+
+            /// Render the `index`-th verification point declared in frontmatter.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`TemplateError`] if `index >= TEST_MATRIX_LEN` or rendering fails.
+            pub fn render_test_point(
+                index: usize,
+            ) -> ::core::result::Result<#crate_path::__private::String, #crate_path::TemplateError> {
+                template().render_test_point(index)
+            }
+        }
+    } else {
+        quote! {}
+    };
+    (rows, helpers)
+}
+
 /// Shared module token emitter for [`include_template!`] and [`template!`].
 fn emit_template_module(
     ast: CompiledTemplateAst,
@@ -535,6 +594,8 @@ fn emit_template_module(
         let struct_tokens =
             generate_struct_tokens(&fm, &segments, &struct_name, &source, &imported_type_paths);
         let type_alias_tokens = generate_type_alias_tokens(&fm.type_aliases);
+        let bounds_mod = type_gen::int_enum_gen::generate_bounds_mod(&fm.declarations);
+        let (test_points_tokens, test_matrix_helpers) = build_test_matrix_tokens(&fm, &crate_path);
 
         let name_token = fm
             .name
@@ -567,6 +628,7 @@ fn emit_template_module(
                         name: #name_token,
                         description: #desc_token,
                         declared_sanitize: &[#(#declared_sanitize_tokens),*],
+                        test_points: &[#(#test_points_tokens),*],
                     })
                 }
                 static __TEMPLATE: #crate_path::__private::LazyLock<#crate_path::Template> =
@@ -577,6 +639,8 @@ fn emit_template_module(
                     &*__TEMPLATE
                 }
 
+                #test_matrix_helpers
+                #bounds_mod
                 #struct_tokens
                 #(#type_alias_tokens)*
             }

@@ -411,3 +411,84 @@ params:
 {{ x }}'''
 params = { x = "a" }
 expect = { kind = "error", phase = "compile", error_contains = "unknown type" }
+
+[[cases]]
+name = "err_int_range_out_of_bounds_render"
+note = "passing an integer outside declared int(1..=10) range fails at render time"
+source = '''
+---
+params:
+  - n = int(1..=10)
+---
+{{ n }}'''
+params = { n = 11 }
+expect = { kind = "error", phase = "render", error_contains = "int(1..=10)" }
+
+[[cases]]
+name = "err_int_enum_invalid_value_render"
+note = "passing an unlisted integer to int enum(8, 16, 32) fails at render time"
+source = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+---
+{{ bits }}'''
+params = { bits = 24 }
+expect = { kind = "error", phase = "render", error_contains = "int enum" }
+
+[[cases]]
+name = "err_assert_failed_render"
+note = "failing {% assert %} aborts rendering with interpolated message"
+source = '''
+---
+params:
+  - x = int
+---
+> {% assert x > 0 : "bad x={{ x }}" %}
+
+{{ x }}'''
+params = { x = -2 }
+expect = { kind = "error", phase = "render", error_contains = "bad x=-2" }
+
+[[cases]]
+name = "err_condition_div_by_zero_render"
+note = "division by zero in condition arithmetic returns an error at render time"
+source = '''
+---
+params:
+  - a = int
+  - b = int
+---
+> {% if a / b > 0 %}yes{% else %}no{% /if %}'''
+params = { a = 10, b = 0 }
+expect = { kind = "error", phase = "render", error_contains = "zero" }
+
+[[cases]]
+name = "err_unreachable_branch_compile"
+note = "finite-domain contradictory branch is rejected at compile time"
+source = '''
+---
+params:
+  - flag = bool
+---
+> {% if flag %}a{% elif !flag %}b{% else %}c{% /if %}'''
+params = { flag = true }
+expect = { kind = "error", phase = "compile", error_contains = "unreachable" }
+
+[[cases]]
+name = "err_test_matrix_failure_compile"
+note = "test-matrix row failing an assertion is rejected at compile time"
+source = '''
+---
+params:
+  - x = int
+
+test-matrix:
+  - { x = 1 }
+  - { x = 0 }
+---
+> {% assert x > 0 : "zero forbidden" %}
+
+{{ x }}'''
+params = { x = 1 }
+expect = { kind = "error", phase = "compile", error_contains = "zero forbidden" }

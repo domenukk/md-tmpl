@@ -41,7 +41,7 @@ pub fn estimate_output_capacity(segments: &[Segment]) -> usize {
             Segment::Expr { .. } | Segment::Include(_) | Segment::Panic(_) => {
                 size = size.saturating_add(ESTIMATED_EXPR_SIZE);
             }
-            Segment::Comment(_) => {} // No output.
+            Segment::Comment(_) | Segment::Assert { .. } => {} // No output on success.
             Segment::ForLoop {
                 body, else_body, ..
             } => {
@@ -104,6 +104,23 @@ pub(crate) fn render_segments_into(
     base_dir: Option<&std::path::Path>,
     output: &mut String,
 ) -> Result<(), TemplateError> {
+    let mut assert_narrowed: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+    let res = render_segments_loop(segments, scope, base_dir, output, &mut assert_narrowed);
+    for path in assert_narrowed.into_iter().rev() {
+        scope.unnarrow_option(path);
+    }
+    res
+}
+
+#[cfg(feature = "std")]
+#[inline]
+fn render_segments_loop<'a>(
+    segments: &'a [Segment],
+    scope: &mut Scope<'_>,
+    base_dir: Option<&std::path::Path>,
+    output: &mut String,
+    assert_narrowed: &mut alloc::vec::Vec<&'a str>,
+) -> Result<(), TemplateError> {
     for segment in segments {
         match segment {
             Segment::Static(text) | Segment::Raw(text) => output.push_str(text),
@@ -150,6 +167,21 @@ pub(crate) fn render_segments_into(
                 let msg = render_segments(segments, scope, base_dir)?;
                 return Err(TemplateError::panic(msg));
             }
+            Segment::Assert {
+                condition,
+                raw_condition,
+                message,
+            } => {
+                if !super::condition::eval_condition(condition, scope)? {
+                    let msg = render_segments(message, scope, base_dir)?;
+                    return Err(TemplateError::assertion_failed(raw_condition.as_ref(), msg));
+                }
+                let start = assert_narrowed.len();
+                super::control::collect_has_option_paths(condition, scope, assert_narrowed);
+                for &path in &assert_narrowed[start..] {
+                    scope.narrow_option(path);
+                }
+            }
             Segment::Comment(_) => {
                 // Comments produce no output.
             }
@@ -166,6 +198,21 @@ pub(crate) fn render_segments_into_no_std(
     segments: &[Segment],
     scope: &mut Scope<'_>,
     output: &mut String,
+) -> Result<(), TemplateError> {
+    let mut assert_narrowed: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+    let res = render_segments_loop_no_std(segments, scope, output, &mut assert_narrowed);
+    for path in assert_narrowed.into_iter().rev() {
+        scope.unnarrow_option(path);
+    }
+    res
+}
+
+#[cfg(not(feature = "std"))]
+fn render_segments_loop_no_std<'a>(
+    segments: &'a [Segment],
+    scope: &mut Scope<'_>,
+    output: &mut String,
+    assert_narrowed: &mut alloc::vec::Vec<&'a str>,
 ) -> Result<(), TemplateError> {
     for segment in segments {
         match segment {
@@ -212,6 +259,22 @@ pub(crate) fn render_segments_into_no_std(
                 let mut msg = String::new();
                 render_segments_into_no_std(segments, scope, &mut msg)?;
                 return Err(TemplateError::panic(msg));
+            }
+            Segment::Assert {
+                condition,
+                raw_condition,
+                message,
+            } => {
+                if !super::condition::eval_condition(condition, scope)? {
+                    let mut msg = String::new();
+                    render_segments_into_no_std(message, scope, &mut msg)?;
+                    return Err(TemplateError::assertion_failed(raw_condition.as_ref(), msg));
+                }
+                let start = assert_narrowed.len();
+                super::control::collect_has_option_paths(condition, scope, assert_narrowed);
+                for &path in &assert_narrowed[start..] {
+                    scope.narrow_option(path);
+                }
             }
             Segment::Comment(_) => {
                 // Comments produce no output.

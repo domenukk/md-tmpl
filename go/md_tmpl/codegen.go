@@ -754,8 +754,25 @@ func (p *typeParser) parseBaseType() (typeNode, error) {
 	case "str":
 		return typeNode{kind: kindStr}, nil
 	case "int":
+		p.skipWhitespace()
+		if strings.HasPrefix(p.input[p.pos:], "enum") {
+			save := p.pos
+			_ = p.readIdent()
+			p.skipWhitespace()
+			if p.consume('(') {
+				p.skipBalancedParens()
+				return typeNode{kind: kindInt}, nil
+			}
+			p.pos = save
+		} else if p.consume('(') {
+			p.skipBalancedParens()
+		}
 		return typeNode{kind: kindInt}, nil
 	case "float":
+		p.skipWhitespace()
+		if p.consume('(') {
+			p.skipBalancedParens()
+		}
 		return typeNode{kind: kindFloat}, nil
 	case "bool":
 		return typeNode{kind: kindBool}, nil
@@ -775,6 +792,20 @@ func (p *typeParser) parseBaseType() (typeNode, error) {
 		// Type alias or unknown type. The engine resolves
 		// aliases at runtime.
 		return typeNode{kind: kindAlias, aliasName: ident}, nil
+	}
+}
+
+// skipBalancedParens advances past a balanced `)` after an opening `(` has already been consumed.
+func (p *typeParser) skipBalancedParens() {
+	depth := 1
+	for p.pos < len(p.input) && depth > 0 {
+		ch := p.input[p.pos]
+		p.pos++
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+		}
 	}
 }
 

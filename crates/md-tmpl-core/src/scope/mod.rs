@@ -1,5 +1,6 @@
 //! Scoped variable resolution for rendering.
 
+mod arith;
 mod expr;
 #[cfg(test)]
 mod tests;

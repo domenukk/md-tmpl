@@ -263,6 +263,8 @@ pub fn run_static_analysis(
     if !type_errors.is_empty() {
         return Err(TemplateError::Syntax(type_errors.join("; ").into()));
     }
+    // Finite-domain unreachable branch / always-failing assert check.
+    compiled::reachability::check_reachability(segments, fm)?;
     Ok(())
 }
 

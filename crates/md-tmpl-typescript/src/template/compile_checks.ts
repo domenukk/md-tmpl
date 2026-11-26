@@ -12,7 +12,7 @@ import { type Node } from "../parser.js";
 import { ERR_UNDECLARED_PREFIX, EXPR_START, TYPE_ENUM } from "../consts.js";
 import { compileDirectExpr } from "../direct_renderer/expr.js";
 import { compileDirectCaseLabel } from "../direct_renderer/render.js";
-import { validateConditionSyntax } from "../evaluator.js";
+import { validateConditionSyntax } from "../condition_validate.js";
 import { validateFilters } from "../parser_utils.js";
 import { closestName } from "../suggest.js";
 import {
@@ -142,6 +142,9 @@ export function walkNodesForBareEnumAccess(
           walkNodesForBareEnumAccess(node.inlineGuard.body, enumTypeNames);
         }
         break;
+      case "assert":
+        walkNodesForBareEnumAccess(node.body, enumTypeNames);
+        break;
     }
   }
 }
@@ -155,11 +158,59 @@ export function walkNodesForBareEnumAccess(
  * param name — this enables dynamic param-reference matching:
  *   `{% match status %}{% case expected_status %}` matches when status == expected_status
  */
+function extractConjunctHasTargets(condition: string): string[] {
+  let s = condition.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    let depth = 0;
+    let wraps = true;
+    for (let i = 0; i < s.length - 1; i++) {
+      if (s[i] === "(") depth++;
+      else if (s[i] === ")") {
+        depth--;
+        if (depth === 0) {
+          wraps = false;
+          break;
+        }
+      }
+    }
+    if (!wraps) break;
+    s = s.slice(1, -1).trim();
+  }
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      if (s.startsWith("||", i)) return [];
+      if (s.startsWith("&&", i)) {
+        parts.push(s.slice(start, i).trim());
+        start = i + 2;
+        i++;
+      }
+    }
+  }
+  parts.push(s.slice(start).trim());
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part.startsWith("has(") && part.endsWith(")")) {
+      const inner = part.slice(4, -1).trim();
+      if (inner.length > 0 && !inner.includes(" ")) {
+        out.push(inner);
+      }
+    }
+  }
+  return out;
+}
+
 export function walkNodesForMatchTypeSafety(
   nodes: readonly Node[],
   paramTypes: ReadonlyMap<string, string>,
   narrowedOptions: ReadonlySet<string> = new Set(),
 ): void {
+  let currentNarrowed = narrowedOptions;
   for (const node of nodes) {
     switch (node.kind) {
       case "match": {
@@ -198,7 +249,7 @@ export function walkNodesForMatchTypeSafety(
               loc?.snippet,
             );
           }
-        } else if (typeKind === "option" && !narrowedOptions.has(node.expr)) {
+        } else if (typeKind === "option" && !currentNarrowed.has(node.expr)) {
           if (!node.inlineGuard && node.arms.length > 1 && !node.elseArm) {
             const hasSome = node.arms.some(
               (a) => !a.guard && a.variants.includes("Some"),
@@ -219,7 +270,7 @@ export function walkNodesForMatchTypeSafety(
               );
             }
           }
-        } else if (typeKind && !narrowedOptions.has(node.expr)) {
+        } else if (typeKind && !currentNarrowed.has(node.expr)) {
           // Validate label types against scalar match type.
           for (const label of allLabels) {
             if (label === "_") continue;
@@ -230,22 +281,22 @@ export function walkNodesForMatchTypeSafety(
         for (const arm of node.arms) {
           const nextNarrowed =
             arm.variants.length === 1 && arm.variants[0] === "Some"
-              ? new Set([...narrowedOptions, node.expr])
-              : narrowedOptions;
+              ? new Set([...currentNarrowed, node.expr])
+              : currentNarrowed;
           walkNodesForMatchTypeSafety(arm.body, paramTypes, nextNarrowed);
         }
         if (node.elseArm) {
           walkNodesForMatchTypeSafety(
             node.elseArm,
             paramTypes,
-            narrowedOptions,
+            currentNarrowed,
           );
         }
         if (node.inlineGuard) {
           const nextNarrowed =
             node.inlineGuard.variant === "Some"
-              ? new Set([...narrowedOptions, node.expr])
-              : narrowedOptions;
+              ? new Set([...currentNarrowed, node.expr])
+              : currentNarrowed;
           walkNodesForMatchTypeSafety(
             node.inlineGuard.body,
             paramTypes,
@@ -255,35 +306,40 @@ export function walkNodesForMatchTypeSafety(
         break;
       }
       case "for":
-        walkNodesForMatchTypeSafety(node.body, paramTypes, narrowedOptions);
+        walkNodesForMatchTypeSafety(node.body, paramTypes, currentNarrowed);
         if (node.elseBody) {
           walkNodesForMatchTypeSafety(
             node.elseBody,
             paramTypes,
-            narrowedOptions,
+            currentNarrowed,
           );
         }
         break;
       case "if":
         for (const branch of node.branches) {
-          const trimmed = branch.condition.trim();
-          let nextNarrowed = narrowedOptions;
-          if (trimmed.startsWith("has(") && trimmed.endsWith(")")) {
-            const inner = trimmed.slice(4, -1).trim();
-            if (inner.length > 0 && !inner.includes(" ")) {
-              nextNarrowed = new Set([...narrowedOptions, inner]);
-            }
-          }
+          const hasTargets = extractConjunctHasTargets(branch.condition);
+          const nextNarrowed =
+            hasTargets.length > 0
+              ? new Set([...currentNarrowed, ...hasTargets])
+              : currentNarrowed;
           walkNodesForMatchTypeSafety(branch.body, paramTypes, nextNarrowed);
         }
         if (node.elseBody) {
           walkNodesForMatchTypeSafety(
             node.elseBody,
             paramTypes,
-            narrowedOptions,
+            currentNarrowed,
           );
         }
         break;
+      case "assert": {
+        walkNodesForMatchTypeSafety(node.body, paramTypes, currentNarrowed);
+        const hasTargets = extractConjunctHasTargets(node.condition);
+        if (hasTargets.length > 0) {
+          currentNarrowed = new Set([...currentNarrowed, ...hasTargets]);
+        }
+        break;
+      }
     }
   }
 }
@@ -342,6 +398,7 @@ function validateScalarCaseLabel(
       }
       break;
     case "int":
+    case "int_range":
       if (kind === "quoted" || kind === "interpolated") {
         const inner = label.slice(1, -1);
         err(
@@ -360,6 +417,7 @@ function validateScalarCaseLabel(
       }
       break;
     case "float":
+    case "float_range":
       if (kind === "quoted" || kind === "interpolated") {
         const inner = label.slice(1, -1);
         err(

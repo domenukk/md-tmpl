@@ -17,10 +17,13 @@ import {
   FM_NAME_PREFIX,
   FM_PARAMS_PREFIX,
   FM_SANITIZE_NOTICE_PREFIX,
+  FM_TEST_DEFAULTS_PREFIX,
+  FM_TEST_MATRIX_PREFIX,
   FM_TYPES_PREFIX,
   LIT_TRUE,
   QUOTE_DOUBLE,
   QUOTE_SINGLE,
+  normalizeLineEndings,
 } from "../consts.js";
 import {
   type Frontmatter,
@@ -38,6 +41,7 @@ import {
   parseParamDeclDeferred,
 } from "./declarations.js";
 import { parseInlineList } from "./var_type.js";
+import { parseTestDefaults, parseTestMatrix } from "./test_matrix.js";
 import {
   expandExplicitUntrustedOnType,
   parseSanitizeNoticeValue,
@@ -71,9 +75,7 @@ export function parseFrontmatter(
   parentTypeAliasSanitize?: TypeAliasSanitize,
 ): [Frontmatter, string] {
   // Normalize CRLF → LF for cross-platform consistency.
-  const normalized = source.includes("\r")
-    ? source.replace(/\r\n/g, "\n")
-    : source;
+  const normalized = normalizeLineEndings(source);
 
   // Fast scan for opening and closing `---` without splitting the body into lines
   const len = normalized.length;
@@ -184,7 +186,9 @@ function isTopLevelSectionLine(trimmed: string): boolean {
     trimmed.startsWith(FM_NAME_PREFIX) ||
     trimmed.startsWith(FM_DESC_PREFIX) ||
     trimmed.startsWith(FM_ALLOW_UNUSED_PREFIX) ||
-    trimmed.startsWith(FM_SANITIZE_NOTICE_PREFIX)
+    trimmed.startsWith(FM_SANITIZE_NOTICE_PREFIX) ||
+    trimmed.startsWith(FM_TEST_DEFAULTS_PREFIX) ||
+    trimmed.startsWith(FM_TEST_MATRIX_PREFIX)
   );
 }
 
@@ -359,10 +363,19 @@ export function parseFrontmatterYaml(
   const rawParams: RawItem[] = [];
   const rawConsts: RawItem[] = [];
   const rawEnv: RawItem[] = [];
+  const rawTestDefaults: RawItem[] = [];
+  const rawTestMatrix: RawItem[] = [];
   let inlineParamsRaw: RawItem[] | undefined;
 
-  let currentBlock: "none" | "params" | "types" | "consts" | "env" | "imports" =
-    "none";
+  let currentBlock:
+    | "none"
+    | "params"
+    | "types"
+    | "consts"
+    | "env"
+    | "imports"
+    | "test-defaults"
+    | "test-matrix" = "none";
   let inBlockList = false;
   let hadBlankLine = true;
 
@@ -516,6 +529,30 @@ export function parseFrontmatterYaml(
         }
         continue;
       }
+      if (trimmed.startsWith(FM_TEST_DEFAULTS_PREFIX)) {
+        currentBlock = "test-defaults";
+        const rest = trimmed.slice(FM_TEST_DEFAULTS_PREFIX.length).trim();
+        if (rest.startsWith("[")) {
+          const items = parseInlineList(rest);
+          for (const item of items) {
+            rawTestDefaults.push({ raw: item, loc });
+          }
+          currentBlock = "none";
+        }
+        continue;
+      }
+      if (trimmed.startsWith(FM_TEST_MATRIX_PREFIX)) {
+        currentBlock = "test-matrix";
+        const rest = trimmed.slice(FM_TEST_MATRIX_PREFIX.length).trim();
+        if (rest.startsWith("[")) {
+          const items = parseInlineList(rest);
+          for (const item of items) {
+            rawTestMatrix.push({ raw: item, loc });
+          }
+          currentBlock = "none";
+        }
+        continue;
+      }
 
       // List items
       if (trimmed.startsWith("- ")) {
@@ -570,6 +607,12 @@ export function parseFrontmatterYaml(
           case "imports":
             imports.push({ ...parseImportDecl(item), loc });
             break;
+          case "test-defaults":
+            rawTestDefaults.push({ raw: item, loc });
+            break;
+          case "test-matrix":
+            rawTestMatrix.push({ raw: item, loc });
+            break;
           default:
             break;
         }
@@ -597,7 +640,7 @@ export function parseFrontmatterYaml(
   const constValues = new Map<string, Value>();
   for (const item of rawConsts) {
     try {
-      const decl = parseConstDecl(item.raw, constValues, item.loc);
+      const decl = parseConstDecl(item.raw, constValues, item.loc, typeAliases);
       assertKnownTypeRefs(
         declarationLabel(decl.name),
         decl.varType,
@@ -631,6 +674,7 @@ export function parseFrontmatterYaml(
         constValues,
         typeAliasSanitize,
         item.loc,
+        typeAliases,
       );
       assertKnownTypeRefs(
         declarationLabel(decl.name),
@@ -680,6 +724,7 @@ export function parseFrontmatterYaml(
         "param",
         typeAliasSanitize,
         item.loc,
+        typeAliases,
       );
       assertKnownTypeRefs(
         declarationLabel(decl.name),
@@ -711,6 +756,25 @@ export function parseFrontmatterYaml(
     }
   }
 
+  const testDefaults =
+    rawTestDefaults.length > 0
+      ? parseTestDefaults(
+          rawTestDefaults.map((x) => x.raw),
+          params,
+          constValues,
+          typeAliases,
+        )
+      : undefined;
+  const testMatrix =
+    rawTestMatrix.length > 0
+      ? parseTestMatrix(
+          rawTestMatrix.map((x) => x.raw),
+          params,
+          constValues,
+          typeAliases,
+        )
+      : undefined;
+
   return {
     name,
     description,
@@ -728,5 +792,7 @@ export function parseFrontmatterYaml(
     sanitizeNotice,
     localTypeAliasNames,
     bodyStartLine,
+    testDefaults,
+    testMatrix,
   };
 }

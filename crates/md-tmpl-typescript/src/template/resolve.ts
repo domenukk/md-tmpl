@@ -515,14 +515,20 @@ function coerceEnvString(
   varType: VarType,
 ): Value | undefined {
   switch (varType.kind) {
-    case TYPE_INT: {
+    case TYPE_INT:
+    case "int_range":
+    case "int_enum": {
       const outcome = parseI64(raw);
       if (!outcome.ok) {
-        throw envError(decl, `expected int, got '${raw}' (${outcome.reason})`);
+        throw envError(
+          decl,
+          `expected ${varType.kind === TYPE_INT ? "int" : "integer"}, got '${raw}' (${outcome.reason})`,
+        );
       }
       return int(Number(outcome.value));
     }
-    case TYPE_FLOAT: {
+    case TYPE_FLOAT:
+    case "float_range": {
       const outcome = parseF64(raw);
       if (!outcome.ok) {
         throw envError(
@@ -572,6 +578,12 @@ function validateEnvValue(
   if (value.type === TYPE_STR) {
     const coerced = coerceEnvString(decl, value.value, varType);
     if (coerced !== undefined) {
+      if (!envValueMatches(coerced, varType, typeAliases)) {
+        throw envError(
+          decl,
+          `expected ${varTypeToString(decl.varType)}, got '${value.value}'`,
+        );
+      }
       return coerced;
     }
   }

@@ -4,7 +4,13 @@
  * @module
  */
 import { MissingParamsError, TypeMismatchError } from "../errors.js";
-import { type VarDecl, type VarType, varTypeToString } from "../frontmatter.js";
+import {
+  floatRangeContains,
+  intRangeContains,
+  type VarDecl,
+  type VarType,
+  varTypeToString,
+} from "../frontmatter.js";
 import { type Value, type TmplRef, ENUM_TAG_KEY } from "../value.js";
 import {
   OPTION_SOME,
@@ -49,9 +55,41 @@ export function typeCheckValue(
         throw new TypeMismatchError(path, "int", value.type);
       }
       break;
+    case "int_range":
+      if (value.type !== TYPE_INT || !intRangeContains(varType, value.value)) {
+        throw new TypeMismatchError(
+          path,
+          varTypeToString(varType),
+          value.type === TYPE_INT ? `int(${String(value.value)})` : value.type,
+        );
+      }
+      break;
+    case "int_enum":
+      if (value.type !== TYPE_INT || !varType.values.includes(value.value)) {
+        throw new TypeMismatchError(
+          path,
+          varTypeToString(varType),
+          value.type === TYPE_INT ? `int(${String(value.value)})` : value.type,
+        );
+      }
+      break;
     case TYPE_FLOAT:
       if (value.type !== TYPE_FLOAT && value.type !== TYPE_INT) {
         throw new TypeMismatchError(path, "float", value.type);
+      }
+      break;
+    case "float_range":
+      if (
+        (value.type !== TYPE_FLOAT && value.type !== TYPE_INT) ||
+        !floatRangeContains(varType, value.value)
+      ) {
+        throw new TypeMismatchError(
+          path,
+          varTypeToString(varType),
+          value.type === TYPE_FLOAT || value.type === TYPE_INT
+            ? `${value.type}(${String(value.value)})`
+            : value.type,
+        );
       }
       break;
     case TYPE_LIST:

@@ -74,51 +74,85 @@ pub(super) fn validate_condition(
             validate_operand(right, env, errors);
         }
         Condition::MatchVariant { expr, variants, .. } => {
-            validate_compiled_path(expr, env, errors);
-            // Validate the expression type and variant names.
-            if let Some(resolved_type) = resolve_compiled_path_type(expr, env) {
-                match resolved_type {
-                    VarType::Enum(declared) => {
-                        for v in variants {
-                            let name = v.as_ref();
-                            if name != crate::consts::MATCH_DEFAULT
-                                && !declared.iter().any(|d| d.name == name)
-                            {
-                                let valid: Vec<&str> =
-                                    declared.iter().map(|d| d.name.as_str()).collect();
-                                errors.push(format!(
-                                    "match-as-condition on '{}': unknown variant '{name}' \
-                                     (declared variants: {})",
-                                    expr.as_str(),
-                                    valid.join(", ")
-                                ));
-                            }
-                        }
-                    }
-                    VarType::Option(_) => {
-                        // option(T) — only Some/None variants are valid.
-                        for v in variants {
-                            let name = v.as_ref();
-                            if name != crate::consts::OPTION_SOME
-                                && name != crate::consts::OPTION_NONE
-                                && name != crate::consts::MATCH_DEFAULT
-                            {
-                                errors.push(format!(
-                                    "match-as-condition on '{}': unknown variant '{name}' \
-                                     (option type supports only 'Some' and 'None')",
-                                    expr.as_str(),
-                                ));
-                            }
-                        }
-                    }
-                    other => {
-                        errors.push(format!(
-                            "match-as-condition on '{}': expected enum or option type, got {other}",
-                            expr.as_str(),
-                        ));
-                    }
+            validate_match_variant_condition(expr, variants, env, errors);
+        }
+    }
+}
+
+fn validate_match_variant_condition(
+    expr: &crate::scope::CompiledPath,
+    variants: &[alloc::borrow::Cow<'static, str>],
+    env: &TypeEnv<'_>,
+    errors: &mut Vec<String>,
+) {
+    validate_compiled_path(expr, env, errors);
+    let Some(resolved_type) = resolve_compiled_path_type(expr, env) else {
+        return;
+    };
+    match resolved_type {
+        VarType::Enum(declared) => {
+            for v in variants {
+                let name = v.as_ref();
+                if name != crate::consts::MATCH_DEFAULT && !declared.iter().any(|d| d.name == name)
+                {
+                    let valid: Vec<&str> = declared.iter().map(|d| d.name.as_str()).collect();
+                    errors.push(format!(
+                        "match-as-condition on '{}': unknown variant '{name}' \
+                         (declared variants: {})",
+                        expr.as_str(),
+                        valid.join(", ")
+                    ));
                 }
             }
+        }
+        VarType::Option(_) => {
+            for v in variants {
+                let name = v.as_ref();
+                if name != crate::consts::OPTION_SOME
+                    && name != crate::consts::OPTION_NONE
+                    && name != crate::consts::MATCH_DEFAULT
+                {
+                    errors.push(format!(
+                        "match-as-condition on '{}': unknown variant '{name}' \
+                         (option type supports only 'Some' and 'None')",
+                        expr.as_str(),
+                    ));
+                }
+            }
+        }
+        VarType::IntEnum(declared) => {
+            let valid = declared
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            for v in variants {
+                let label = v.as_ref();
+                if label == crate::consts::MATCH_DEFAULT {
+                    continue;
+                }
+                let Ok(n) = label.parse::<i64>() else {
+                    errors.push(format!(
+                        "match-as-condition on '{}': invalid integer variant '{label}' \
+                         (declared values: {valid})",
+                        expr.as_str(),
+                    ));
+                    continue;
+                };
+                if !declared.contains(&n) {
+                    errors.push(format!(
+                        "match-as-condition on '{}': unknown variant '{n}' \
+                         (declared values: {valid})",
+                        expr.as_str(),
+                    ));
+                }
+            }
+        }
+        other => {
+            errors.push(format!(
+                "match-as-condition on '{}': expected enum or option type, got {other}",
+                expr.as_str(),
+            ));
         }
     }
 }
@@ -151,7 +185,10 @@ fn in_types_compatible(a: &VarType, b: &VarType) -> bool {
     }
 }
 
-fn resolve_operand_vartype(operand: &ConditionOperand, env: &TypeEnv<'_>) -> Option<VarType> {
+pub(in crate::compiled) fn resolve_operand_vartype(
+    operand: &ConditionOperand,
+    env: &TypeEnv<'_>,
+) -> Option<VarType> {
     match operand {
         ConditionOperand::Literal(lit) => match lit {
             crate::value::Value::Str(_) => Some(VarType::Str),
@@ -178,6 +215,22 @@ fn resolve_operand_vartype(operand: &ConditionOperand, env: &TypeEnv<'_>) -> Opt
             | None => resolve_operand_vartype(base, env),
             Some(_) => Some(VarType::Str),
         },
+        ConditionOperand::Neg(inner) => match resolve_operand_vartype(inner, env) {
+            Some(ty) if ty.is_int_like() => Some(VarType::Int),
+            Some(ty) if ty.is_float_like() => Some(VarType::Float),
+            other => other,
+        },
+        ConditionOperand::BinOp { left, right, .. } => {
+            let l = resolve_operand_vartype(left, env)?;
+            let r = resolve_operand_vartype(right, env)?;
+            if l.is_float_like() || r.is_float_like() {
+                Some(VarType::Float)
+            } else if l.is_int_like() && r.is_int_like() {
+                Some(VarType::Int)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -351,11 +404,36 @@ pub(super) fn extract_not_has_narrowing(
 /// rejected at parse time, so this case only applies to internal types.
 pub(super) fn types_compatible(provided: &VarType, expected: &VarType) -> bool {
     match (provided, expected) {
-        // Exact scalar match.
+        // Exact scalar match (and constrained numeric subtyping: constrained -> unconstrained or subset).
         (VarType::Str, VarType::Str)
-        | (VarType::Int, VarType::Int)
-        | (VarType::Float, VarType::Float)
+        | (VarType::Int | VarType::IntRange(_) | VarType::IntEnum(_), VarType::Int)
+        | (VarType::Float | VarType::FloatRange(_), VarType::Float)
         | (VarType::Bool, VarType::Bool) => true,
+
+        (VarType::IntRange(p), VarType::IntRange(e)) => {
+            let p_hi = if p.inclusive_max {
+                p.max
+            } else {
+                p.max.saturating_sub(1)
+            };
+            let e_hi = if e.inclusive_max {
+                e.max
+            } else {
+                e.max.saturating_sub(1)
+            };
+            p.min >= e.min && p_hi <= e_hi
+        }
+        (VarType::IntEnum(vals), VarType::IntRange(e)) => vals.iter().all(|&v| e.contains(v)),
+        (VarType::IntEnum(p), VarType::IntEnum(e)) => p.iter().all(|v| e.contains(v)),
+        (VarType::FloatRange(p), VarType::FloatRange(e)) => {
+            use core::cmp::Ordering;
+            p.min >= e.min
+                && match p.max.total_cmp(&e.max) {
+                    Ordering::Less => true,
+                    Ordering::Equal => !p.inclusive_max || e.inclusive_max,
+                    Ordering::Greater => false,
+                }
+        }
 
         // Untyped containers are compatible with any same-kind type.
         (VarType::List(a), VarType::List(b)) | (VarType::Struct(a), VarType::Struct(b)) => {

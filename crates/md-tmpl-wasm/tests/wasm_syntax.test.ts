@@ -535,7 +535,10 @@ empty
     const result = matchTemplate.render({
       label: "hello",
     });
-    assert.ok(result.includes("got:hello"), `expected 'got:hello', got '${result}'`);
+    assert.ok(
+      result.includes("got:hello"),
+      `expected 'got:hello', got '${result}'`,
+    );
   });
 
   it("null renders else branch via has()", () => {
@@ -547,7 +550,10 @@ empty
     const result = hasTemplate.render({
       label: "world",
     });
-    assert.ok(result.includes("got:world"), `expected 'got:world', got '${result}'`);
+    assert.ok(
+      result.includes("got:world"),
+      `expected 'got:world', got '${result}'`,
+    );
   });
 
   it("option(int) with null via has()", () => {
@@ -589,7 +595,10 @@ no-count
     const result = t.render({
       count: 42,
     });
-    assert.ok(result.includes("count=42"), `expected 'count=42', got '${result}'`);
+    assert.ok(
+      result.includes("count=42"),
+      `expected 'count=42', got '${result}'`,
+    );
   });
 });
 

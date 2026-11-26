@@ -90,7 +90,9 @@ console.log("");
 export function reportSummary(): void {
   console.log("");
   console.log("=".repeat(60));
-  console.log(`Results: ${passed} passed, ${failed} failed, ${passed + failed} total`);
+  console.log(
+    `Results: ${passed} passed, ${failed} failed, ${passed + failed} total`,
+  );
 
   if (failed > 0) {
     process.exit(1);

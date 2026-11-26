@@ -1,0 +1,816 @@
+# Shared feature_e2e_tests: numeric range constraints, closed-domain int enums,
+# checked const/condition arithmetic, {% assert %}, test-defaults/test-matrix,
+# and compile-time finite-domain reachability analysis.
+
+# ============================================================================
+# Numeric range constraints: int(lo..=hi), int(lo..hi), float(lo..=hi), float(lo..hi)
+# ============================================================================
+
+[[tests]]
+name = "int_range_inclusive_valid_bounds"
+description = "Inclusive int range accepts both endpoints and interior values"
+template = '''
+---
+params:
+  - lo = int(0..=100)
+  - mid = int(0..=100)
+  - hi = int(0..=100)
+---
+{{ lo }}-{{ mid }}-{{ hi }}'''
+expected_output = "0-50-100"
+params = { lo = 0, mid = 50, hi = 100 }
+
+[[tests]]
+name = "int_range_negative_bounds"
+description = "Negative inclusive int range accepts negative endpoints"
+template = '''
+---
+params:
+  - temp = int(-40..=85) := -40
+---
+T={{ temp }}'''
+expected_output = "T=-40"
+params = {}
+
+[[tests]]
+name = "int_range_half_open_accepts_upper_minus_one"
+description = "Half-open int(0..10) accepts 9"
+template = '''
+---
+params:
+  - n = int(0..10)
+---
+{{ n }}'''
+expected_output = "9"
+params = { n = 9 }
+
+[[tests]]
+name = "int_range_half_open_rejects_upper_bound"
+description = "Half-open int(0..10) rejects 10 at runtime"
+template = '''
+---
+params:
+  - n = int(0..10)
+---
+{{ n }}'''
+expected_error = "int(0..10)"
+params = { n = 10 }
+
+[[tests]]
+name = "int_range_rejects_below_lower_bound"
+description = "Inclusive int(1..=10) rejects 0 at runtime"
+template = '''
+---
+params:
+  - n = int(1..=10)
+---
+{{ n }}'''
+expected_error = "int(1..=10)"
+params = { n = 0 }
+
+[[tests]]
+name = "int_range_default_out_of_range_compile_error"
+description = "Out-of-range default for int(1..=10) is rejected at compile time"
+template = '''
+---
+params:
+  - n = int(1..=10) := 11
+---
+{{ n }}'''
+expected_error = "int(1..=10)"
+params = {}
+
+[[tests]]
+name = "int_range_inverted_bounds_compile_error"
+description = "Empty/inverted int(10..=5) range is rejected at compile time"
+template = '''
+---
+params:
+  - n = int(10..=5)
+---
+{{ n }}'''
+expected_error = "empty"
+params = {}
+
+[[tests]]
+name = "float_range_inclusive_valid"
+description = "Inclusive float(0.0..=1.0) accepts endpoints and middle"
+template = '''
+---
+params:
+  - a = float(0.0..=1.0) := 0.5
+  - b = float(0.0..=1.0)
+---
+{{ a }},{{ b }}'''
+expected_output = "0.5,1"
+params = { b = 1.0 }
+
+[[tests]]
+name = "float_range_half_open_rejects_upper"
+description = "Half-open float(0.0..1.0) rejects 1.0 at runtime"
+template = '''
+---
+params:
+  - p = float(0.0..1.0)
+---
+{{ p }}'''
+expected_error = "float(0.0..1.0)"
+params = { p = 1.0 }
+
+[[tests]]
+name = "float_range_rejects_below_lower"
+description = "Float range rejects negative value below 0.0"
+template = '''
+---
+params:
+  - p = float(0.0..=1.0)
+---
+{{ p }}'''
+expected_error = "float(0.0..=1.0)"
+params = { p = -0.1 }
+
+# ============================================================================
+# Closed-domain integer enums: int enum(v1, v2, ...)
+# ============================================================================
+
+[[tests]]
+name = "int_enum_display_and_match_exhaustive"
+description = "Closed-domain int enum displays its numeric value and supports exhaustive match"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32) := 16
+---
+{{ bits }}:{% match bits %}{% case 8 %}byte{% case 16 %}half{% case 32 %}word{% /match %}'''
+expected_output = "16:half"
+params = {}
+
+[[tests]]
+name = "int_enum_negative_members_and_or_case"
+description = "Int enum supports negative values and multi-label case arms"
+template = '''
+---
+params:
+  - dir = int enum(-1, 0, 1)
+---
+> {% match dir %}{% case -1 | 1 %}moving({{ dir }}){% case 0 %}still{% /match %}'''
+expected_output = "moving(-1)"
+params = { dir = -1 }
+
+[[tests]]
+name = "int_enum_rejects_unlisted_member_runtime"
+description = "Int enum rejects values not in the declared set at runtime"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+---
+{{ bits }}'''
+expected_error = "int enum"
+params = { bits = 24 }
+
+[[tests]]
+name = "int_enum_non_exhaustive_match_compile_error"
+description = "Match over int enum without covering all members is rejected at compile time"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+---
+> {% match bits %}{% case 8 %}a{% case 16 %}b{% /match %}'''
+expected_error = "32"
+params = { bits = 8 }
+
+[[tests]]
+name = "int_enum_invalid_case_label_compile_error"
+description = "Case label outside declared int enum members is rejected at compile time"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+---
+> {% match bits %}{% case 8 %}a{% case 64 %}b{% else %}c{% /match %}'''
+expected_error = "64"
+params = { bits = 8 }
+
+[[tests]]
+name = "int_enum_default_invalid_compile_error"
+description = "Default value not in int enum member list is rejected at compile time"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32) := 64
+---
+{{ bits }}'''
+expected_error = "int enum"
+params = {}
+
+# ============================================================================
+# Checked compile-time constant expressions in frontmatter
+# ============================================================================
+
+[[tests]]
+name = "const_expr_arithmetic_and_chaining"
+description = "Frontmatter consts evaluate checked integer arithmetic and reference earlier consts"
+template = '''
+---
+consts:
+  - base = int := 8
+  - doubled = int := base * 2
+  - offset = int := (doubled + 4) / 5
+  - rem = int := 17 % 5
+
+params:
+  - x = int := doubled + offset
+---
+{{ base }},{{ doubled }},{{ offset }},{{ rem }},{{ x }}'''
+expected_output = "8,16,4,2,20"
+params = {}
+
+[[tests]]
+name = "const_expr_boolean_and_comparison"
+description = "Frontmatter consts evaluate boolean logic and comparisons"
+template = '''
+---
+consts:
+  - width = int := 16
+  - is_wide = bool := width >= 16 && width < 64
+  - label = bool := is_wide
+
+params: []
+---
+{{ label }}'''
+expected_output = "true"
+params = {}
+
+[[tests]]
+name = "const_expr_division_by_zero_compile_error"
+description = "Division by zero in frontmatter const expression fails at compile time"
+template = '''
+---
+consts:
+  - bad = int := 10 / 0
+
+params: []
+---
+{{ bad }}'''
+expected_error = "zero"
+params = {}
+
+# ============================================================================
+# Checked inline condition arithmetic
+# ============================================================================
+
+[[tests]]
+name = "cond_arith_precedence_and_parens"
+description = "Inline arithmetic in conditions respects precedence and parentheses"
+template = '''
+---
+params:
+  - a = int
+  - b = int
+  - c = int
+---
+> {% if (a + b) * 2 == c && c % 2 == 0 %}yes{% else %}no{% /if %}'''
+expected_output = "yes"
+params = { a = 3, b = 4, c = 14 }
+
+[[tests]]
+name = "cond_arith_kebab_case_identifier_preserved"
+description = "Kebab-case parameter names stay intact while spaced minus subtracts"
+template = '''
+---
+params:
+  - my-param = int
+---
+> {% if my-param - 1 == 9 %}ok{% else %}bad{% /if %}'''
+expected_output = "ok"
+params = { my-param = 10 }
+
+[[tests]]
+name = "cond_arith_short_circuit_guards_div_by_zero"
+description = "Short-circuit && prevents evaluating division by zero on the RHS"
+template = '''
+---
+params:
+  - num = int
+  - denom = int
+---
+> {% if denom != 0 && num / denom > 2 %}gt{% else %}le{% /if %}'''
+expected_output = "le"
+params = { num = 10, denom = 0 }
+
+[[tests]]
+name = "cond_arith_runtime_div_by_zero_error"
+description = "Unguarded division by zero in a condition returns an arithmetic error"
+template = '''
+---
+params:
+  - num = int
+  - denom = int
+---
+> {% if num / denom > 0 %}yes{% else %}no{% /if %}'''
+expected_error = "zero"
+params = { num = 10, denom = 0 }
+
+[[tests]]
+name = "cond_arith_unary_negation"
+description = "Unary minus negates numeric operands inside conditions"
+template = '''
+---
+params:
+  - x = int
+---
+> {% if -x == 5 %}neg5{% else %}other{% /if %}'''
+expected_output = "neg5"
+params = { x = -5 }
+
+[[tests]]
+name = "cond_arith_float_mod_rejected_compile_error"
+description = "Modulo operator % is rejected on float operands"
+template = '''
+---
+params:
+  - x = float
+---
+> {% if x % 2.0 == 0.0 %}yes{% else %}no{% /if %}'''
+expected_error = "%"
+params = { x = 4.0 }
+
+# ============================================================================
+# First-class {% assert COND : "message" %}
+# ============================================================================
+
+[[tests]]
+name = "assert_passes_and_emits_no_output"
+description = "Passing {% assert %} emits nothing and continues rendering"
+template = '''
+---
+params:
+  - x = int
+---
+> {% assert x > 0 : "x must be positive, got {{ x }}" %}
+
+ok:{{ x }}'''
+expected_output = "ok:7"
+params = { x = 7 }
+
+[[tests]]
+name = "assert_fails_with_interpolated_message"
+description = "Failing {% assert %} aborts rendering with interpolated error message"
+template = '''
+---
+params:
+  - x = int
+---
+> {% assert x > 0 : "x must be positive, got {{ x }}" %}
+
+ok:{{ x }}'''
+expected_error = "x must be positive, got -3"
+params = { x = -3 }
+
+[[tests]]
+name = "assert_narrows_option_for_subsequent_siblings"
+description = "Asserting has(opt) narrows option(str) for subsequent output without an if wrapper"
+template = '''
+---
+params:
+  - nick = option(str)
+---
+> {% assert has(nick) : "nick required" %}
+
+hello {{ nick }}'''
+expected_output = "hello Ada"
+params = { nick = "Some(Ada)" }
+
+[[tests]]
+name = "assert_narrows_option_enum_for_match"
+description = "Asserting has(status) narrows option(enum) so inner match matches variants directly"
+template = '''
+---
+params:
+  - status = option(enum(Active, Paused))
+---
+> {% assert has(status) : "status required" %}
+> {% match status %}{% case Active %}running{% case Paused %}paused{% /match %}'''
+expected_output = "running"
+params = { status = "Some(Active)" }
+
+[[tests]]
+name = "assert_missing_message_compile_error"
+description = "{% assert %} without : message is rejected at compile time"
+template = '''
+---
+params:
+  - x = int
+---
+> {% assert x > 0 %}
+
+{{ x }}'''
+expected_error = "assert"
+params = { x = 1 }
+
+# ============================================================================
+# Frontmatter test-defaults: and test-matrix:
+# ============================================================================
+
+[[tests]]
+name = "test_defaults_and_test_matrix_valid"
+description = "Template with passing test-defaults and test-matrix compiles and renders"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+  - scale = int(1..=4)
+
+test-defaults:
+  - scale = 2
+
+test-matrix:
+  - { bits = 8 }
+  - { bits = 16, scale = 4 }
+  - { bits = 32 }
+---
+> {% assert bits >= 8 : "bits too small" %}
+
+{{ bits }}x{{ scale }}'''
+expected_output = "16x3"
+params = { bits = 16, scale = 3 }
+
+[[tests]]
+name = "test_matrix_assert_failure_compile_error"
+description = "A test-matrix row that triggers {% assert %} fails compilation"
+template = '''
+---
+params:
+  - x = int
+
+test-matrix:
+  - { x = 5 }
+  - { x = -1 }
+---
+> {% assert x > 0 : "must be positive" %}
+
+{{ x }}'''
+expected_error = "must be positive"
+params = { x = 5 }
+
+[[tests]]
+name = "test_matrix_out_of_range_compile_error"
+description = "A test-matrix row violating an int range fails compilation"
+template = '''
+---
+params:
+  - n = int(1..=10)
+
+test-matrix:
+  - { n = 5 }
+  - { n = 99 }
+---
+{{ n }}'''
+expected_error = "int(1..=10)"
+params = { n = 5 }
+
+# ============================================================================
+# Finite-domain static reachability analysis (UnreachableBranch)
+# ============================================================================
+
+[[tests]]
+name = "unreachable_elif_duplicate_bool_condition"
+description = "Duplicate bool branch in if/elif is rejected as unreachable"
+template = '''
+---
+params:
+  - flag = bool
+---
+> {% if flag %}a{% elif flag %}b{% else %}c{% /if %}'''
+expected_error = "unreachable"
+params = { flag = true }
+
+[[tests]]
+name = "unreachable_else_after_exhaustive_bool_if_elif"
+description = "Else after covering both flag and !flag is rejected as unreachable"
+template = '''
+---
+params:
+  - flag = bool
+---
+> {% if flag %}a{% elif !flag %}b{% else %}c{% /if %}'''
+expected_error = "unreachable"
+params = { flag = true }
+
+[[tests]]
+name = "unreachable_nested_contradictory_if"
+description = "Contradictory nested if inside an outer if is rejected as unreachable"
+template = '''
+---
+params:
+  - flag = bool
+---
+> {% if flag %}{% if !flag %}dead{% /if %}alive{% /if %}'''
+expected_error = "unreachable"
+params = { flag = true }
+
+[[tests]]
+name = "unreachable_int_range_impossible_comparison"
+description = "Comparison outside declared int(1..=10) domain is rejected as unreachable"
+template = '''
+---
+params:
+  - n = int(1..=10)
+---
+> {% if n > 20 %}never{% else %}{{ n }}{% /if %}'''
+expected_error = "unreachable"
+params = { n = 5 }
+
+[[tests]]
+name = "unreachable_after_assert_contradiction"
+description = "Branch contradicting a preceding {% assert %} is rejected as unreachable"
+template = '''
+---
+params:
+  - flag = bool
+---
+> {% assert flag : "must be true" %}
+> {% if !flag %}dead{% /if %}
+
+ok'''
+expected_error = "unreachable"
+params = { flag = true }
+
+[[tests]]
+name = "reachable_int_enum_arithmetic_guard_allowed"
+description = "Satisfiable finite-domain conditions compile cleanly without false positives"
+template = '''
+---
+params:
+  - bits = int enum(8, 16, 32)
+  - lanes = int(1..=4)
+---
+> {% if bits * lanes >= 64 %}wide{% else %}narrow{% /if %}'''
+expected_output = "wide"
+params = { bits = 32, lanes = 2 }
+
+# ============================================================================
+# Adversarial audit regressions (const-expr, float/int parity, narrowing, edge cases)
+# ============================================================================
+
+[[tests]]
+name = "consts_and_test_matrix_spaced_subtraction"
+description = "Spaced subtraction in consts and test-matrix must not shatter YAML list items"
+template = '''
+---
+consts:
+  - A = int := 10
+  - B = int := A - 2
+
+params:
+  - n = int(1..=10)
+
+test-matrix:
+  - { n = 10 - 2 }
+---
+{{ B }}:{{ n }}'''
+expected_output = "8:8"
+params = { n = 8 }
+
+[[tests]]
+name = "float_range_huge_value_compared_to_int_literal"
+description = "Large float (>= 2^64) compared to int literal must not overflow or miscompare"
+template = '''
+---
+params:
+  - x = float(0.0..=1e25)
+---
+> {% if x > 100 %}huge{% else %}small{% /if %}'''
+expected_output = "huge"
+params = { x = 1e25 }
+
+[[tests]]
+name = "float_var_whole_number_division_uses_float_arith"
+description = "Declared float params holding whole numbers divide as floats (1.0 / 2.0 == 0.5)"
+template = '''
+---
+params:
+  - a = float
+  - b = float
+---
+> {% if a / b == 0.5 %}half{% else %}zero{% /if %}'''
+expected_output = "half"
+params = { a = 1.0, b = 2.0 }
+
+[[tests]]
+name = "const_expr_int_div_float_cmp_and_short_circuit"
+description = "Mixed int-div + float-cmp, parenthesized bool eq, and short-circuiting || in const_expr"
+template = '''
+---
+consts:
+  - QUOT = int := 10 / 3
+  - SHORT = bool := true || 1 / 0 == 1
+  - BOTH = bool := (QUOT == 3) == true && 0.5 > 0.0
+
+params:
+  - ok = bool
+---
+> {% if ok && SHORT && BOTH %}{{ QUOT }}{% else %}bad{% /if %}'''
+expected_output = "3"
+params = { ok = true }
+
+[[tests]]
+name = "type_alias_int_enum_invalid_default_rejected"
+description = "Type-aliased int enum enforces membership on default values"
+template = '''
+---
+types:
+  - Width = int enum(8, 16)
+
+params:
+  - w = Width := 99
+---
+{{ w }}'''
+expected_error = "int enum(8, 16)"
+params = { w = 8 }
+
+[[tests]]
+name = "type_alias_int_range_const_expr_default"
+description = "Type-aliased int range evaluates const-expr defaults"
+template = '''
+---
+types:
+  - Small = int(1..=10)
+
+params:
+  - s = Small := 1 + 2
+---
+{{ s }}'''
+expected_output = "3"
+params = {}
+
+[[tests]]
+name = "assert_has_narrows_option_for_kind_and_body"
+description = "Post-assert has(opt) narrowing allows kind() and direct access in following statements"
+template = '''
+---
+params:
+  - status = option(enum(Active, Idle))
+---
+> {% assert has(status) : "status required" %}
+
+{{ kind(status) }}'''
+expected_output = "Active"
+params = { status = "Active" }
+
+[[tests]]
+name = "false_const_outer_guard_no_false_unreachable"
+description = "Const-only false outer guard must not trigger false-positive finite-domain unreachable errors"
+template = '''
+---
+consts:
+  - ENABLED = bool := false
+
+params:
+  - flag = bool
+---
+> {% if ENABLED %}{% if flag %}a{% else %}b{% /if %}{% else %}{% if flag %}c{% else %}d{% /if %}{% /if %}'''
+expected_output = "c"
+params = { flag = true }
+
+[[tests]]
+name = "parenthesized_arith_and_unary_neg_rhs"
+description = "Parenthesized arithmetic and unary negation on right-hand side of *"
+template = '''
+---
+params:
+  - a = int
+  - b = int
+---
+> {% if (a + 1) * 2 == 4 && a * -b == -6 %}ok{% else %}no{% /if %}'''
+expected_output = "ok"
+params = { a = 1, b = 6 }
+
+[[tests]]
+name = "cross_type_int_float_eq_and_neg_zero"
+description = "Numeric == equates int 2 with float 2.0 and -0.0 with 0.0"
+template = '''
+---
+params:
+  - n = int
+  - x = float
+---
+> {% if n == 2.0 && -x == 0.0 %}eq{% else %}ne{% /if %}'''
+expected_output = "eq"
+params = { n = 2, x = 0.0 }
+
+[[tests]]
+name = "option_wrapping_alias_marks_alias_referenced"
+description = "An alias referenced only inside option(Alias) is not flagged as unused"
+template = '''
+---
+types:
+  - Width = int enum(8, 16)
+
+params:
+  - opt = option(Width)
+---
+> {% if has(opt) %}{{ opt }}{% else %}none{% /if %}'''
+expected_output = "none"
+params = { opt = "None" }
+
+[[tests]]
+name = "match_as_condition_int_enum_valid"
+description = "Inline match-as-condition works on int enum"
+template = '''
+---
+params:
+  - bits = int enum(8, 16)
+---
+> {% if match bits case 8 %}byte{% else %}wide{% /if %}'''
+expected_output = "byte"
+params = { bits = 8 }
+
+[[tests]]
+name = "match_as_condition_int_enum_invalid_rejected"
+description = "Inline match-as-condition rejects undeclared int enum member"
+template = '''
+---
+params:
+  - bits = int enum(8, 16)
+---
+> {% if match bits case 99 %}bad{% else %}ok{% /if %}'''
+expected_error = "99"
+params = { bits = 8 }
+
+[[tests]]
+name = "assert_juxtaposed_quoted_strings_rejected"
+description = "Assert message rejects two juxtaposed quoted strings"
+template = '''
+---
+params:
+  - x = int
+---
+> {% assert x > 0 : "a" "b" %}
+
+{{ x }}'''
+expected_error = "quoted string literal"
+params = { x = 1 }
+
+[[tests]]
+name = "condition_arith_string_operand_compile_error"
+description = "Condition arithmetic rejects string operands at compile time"
+template = '''
+---
+params:
+  - name = str
+---
+> {% if name + 1 == 2 %}bad{% else %}ok{% /if %}'''
+expected_error = "numeric"
+params = { name = "x" }
+
+[[tests]]
+name = "condition_arith_float_modulo_compile_error"
+description = "Condition modulo rejects float operands at compile time"
+template = '''
+---
+params:
+  - x = float
+---
+> {% if x % 2 == 0 %}bad{% else %}ok{% /if %}'''
+expected_error = "modulo"
+params = { x = 4.0 }
+
+[[tests]]
+name = "condition_arith_unary_neg_string_compile_error"
+description = "Condition unary negation rejects string operands at compile time"
+template = '''
+---
+params:
+  - name = str
+---
+> {% if -name == 0 %}bad{% else %}ok{% /if %}'''
+expected_error = "unary '-'"
+params = { name = "x" }
+
+[[tests]]
+name = "condition_or_does_not_leak_has_narrowing"
+description = "has(opt) on the RHS of || must not narrow opt as displayable in the body"
+template = '''
+---
+params:
+  - flag = bool
+  - opt = option(str)
+---
+> {% if flag || has(opt) %}{{ opt }}{% /if %}'''
+expected_error = "option"
+params = { flag = true, opt = "None" }
+
+[[tests]]
+name = "condition_unspaced_int_subtraction_rejected"
+description = "Unspaced integer subtraction like 10-2 is rejected as a syntax error"
+template = '''
+---
+params:
+  - x = int
+---
+> {% if x == 10-2 %}bad{% else %}ok{% /if %}'''
+expected_error = "10-2"
+params = { x = 8 }

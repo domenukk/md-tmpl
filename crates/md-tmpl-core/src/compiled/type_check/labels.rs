@@ -98,12 +98,22 @@ fn validate_match_segment_labels(
                 ];
                 check_exhaustiveness(expr, &option_variants, arms, has_default, errors);
             }
-            Some(VarType::Str | VarType::Int | VarType::Bool | VarType::Float) => {
+            Some(VarType::IntEnum(ref values)) => {
+                validate_int_enum_labels(expr, values, arms, errors);
+            }
+            Some(
+                VarType::Str
+                | VarType::Int
+                | VarType::IntRange(_)
+                | VarType::Bool
+                | VarType::Float
+                | VarType::FloatRange(_),
+            ) => {
                 let type_name = match expr_type.as_ref().unwrap() {
                     VarType::Str => crate::consts::TYPE_STR,
-                    VarType::Int => crate::consts::TYPE_INT,
+                    VarType::Int | VarType::IntRange(_) => crate::consts::TYPE_INT,
                     VarType::Bool => crate::consts::TYPE_BOOL,
-                    VarType::Float => crate::consts::TYPE_FLOAT,
+                    VarType::Float | VarType::FloatRange(_) => crate::consts::TYPE_FLOAT,
                     _ => unreachable!(),
                 };
                 for arm in arms {
@@ -140,6 +150,7 @@ fn validate_match_segment_labels(
 
 /// Walk segments recursively, but ONLY validate match-label semantics.
 fn walk_match_labels_only(segments: &[Segment], env: &mut TypeEnv<'_>, errors: &mut Vec<String>) {
+    let mut assert_restores: Vec<(String, Option<VarType>)> = Vec::new();
     for seg in segments {
         match seg {
             Segment::Match { expr, arms, .. } => {
@@ -150,36 +161,26 @@ fn walk_match_labels_only(segments: &[Segment], env: &mut TypeEnv<'_>, errors: &
                 else_body,
                 ..
             } => {
+                let mut neg_restores: Vec<(String, Option<VarType>)> = Vec::new();
                 for branch in branches {
-                    let narrowed_opt = if let crate::compiled::Condition::Truthy(
-                        crate::compiled::ConditionOperand::Has(path),
-                    ) = &branch.0
+                    let narrowings = super::conditions::extract_all_has_narrowings(&branch.0, env);
+                    let mut restores: Vec<(String, Option<VarType>)> =
+                        Vec::with_capacity(narrowings.len());
+                    for (path_str, inner_ty) in narrowings {
+                        let prev = env.narrow(&path_str, inner_ty);
+                        restores.push((path_str, prev));
+                    }
+                    walk_match_labels_only(&branch.1, env, errors);
+                    restore_narrowings(env, restores);
+                    if let Some((path_str, inner_ty)) =
+                        super::conditions::extract_not_has_narrowing(&branch.0, env)
                     {
-                        if let Some(VarType::Option(inner)) = resolve_compiled_path_type(path, env)
-                        {
-                            Some((path.as_str(), inner.as_ref().clone()))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some((path_str, inner_ty)) = narrowed_opt {
-                        let prev = env.narrow(path_str, inner_ty);
-                        walk_match_labels_only(&branch.1, env, errors);
-                        match prev {
-                            Some(t) => {
-                                env.narrow(path_str, t);
-                            }
-                            None => {
-                                env.unnarrow(path_str);
-                            }
-                        }
-                    } else {
-                        walk_match_labels_only(&branch.1, env, errors);
+                        let prev = env.narrow(&path_str, inner_ty);
+                        neg_restores.push((path_str, prev));
                     }
                 }
                 walk_match_labels_only(else_body, env, errors);
+                restore_narrowings(env, neg_restores);
             }
             Segment::ForLoop {
                 body, else_body, ..
@@ -190,7 +191,86 @@ fn walk_match_labels_only(segments: &[Segment], env: &mut TypeEnv<'_>, errors: &
             Segment::Panic(body) => {
                 walk_match_labels_only(body, env, errors);
             }
+            Segment::Assert {
+                condition, message, ..
+            } => {
+                walk_match_labels_only(message, env, errors);
+                for (path_str, inner_ty) in
+                    super::conditions::extract_all_has_narrowings(condition, env)
+                {
+                    let prev = env.narrow(&path_str, inner_ty);
+                    assert_restores.push((path_str, prev));
+                }
+            }
             _ => {}
+        }
+    }
+    restore_narrowings(env, assert_restores);
+}
+
+fn restore_narrowings(env: &mut TypeEnv<'_>, restores: Vec<(String, Option<VarType>)>) {
+    for (path_str, prev) in restores.into_iter().rev() {
+        match prev {
+            Some(t) => {
+                env.narrow(&path_str, t);
+            }
+            None => {
+                env.unnarrow(&path_str);
+            }
+        }
+    }
+}
+
+fn validate_int_enum_labels(
+    expr: &crate::compiled::CompiledPath,
+    values: &[i64],
+    arms: &[crate::compiled::MatchArm],
+    errors: &mut Vec<String>,
+) {
+    let mut seen_vals: Vec<i64> = Vec::new();
+    let mut has_unguarded_default = false;
+    for arm in arms {
+        let is_unguarded = arm.guard.is_none();
+        for v in &arm.variants {
+            let label = v.as_ref();
+            if label == crate::consts::MATCH_DEFAULT {
+                if is_unguarded {
+                    has_unguarded_default = true;
+                }
+                continue;
+            }
+            match tmpl_core::constraint::parse_i64_literal(label) {
+                Ok(n) if values.contains(&n) => {
+                    if is_unguarded && !seen_vals.contains(&n) {
+                        seen_vals.push(n);
+                    }
+                }
+                _ => {
+                    let allowed: Vec<String> = values
+                        .iter()
+                        .map(alloc::string::ToString::to_string)
+                        .collect();
+                    errors.push(format!(
+                        "match on '{}': invalid integer enum variant '{label}' (declared values: {})",
+                        expr.as_str(),
+                        allowed.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    if !has_unguarded_default && arms.len() > 1 {
+        let missing: Vec<String> = values
+            .iter()
+            .filter(|v| !seen_vals.contains(v))
+            .map(alloc::string::ToString::to_string)
+            .collect();
+        if !missing.is_empty() {
+            errors.push(format!(
+                "non-exhaustive match on '{}': missing integer variant(s): {}",
+                expr.as_str(),
+                missing.join(", ")
+            ));
         }
     }
 }

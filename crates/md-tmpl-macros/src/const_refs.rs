@@ -96,7 +96,13 @@ fn collect_keys_from_operand(op: &ConditionOperand, keys: &mut HashSet<String>) 
         | ConditionOperand::Kinds(path)
         | ConditionOperand::Has(path) => record_path_keys(path, keys),
         ConditionOperand::InterpolatedStr(segs) => collect_keys_from_segments(segs, keys),
-        ConditionOperand::Filtered { base, .. } => collect_keys_from_operand(base, keys),
+        ConditionOperand::Filtered { base, .. } | ConditionOperand::Neg(base) => {
+            collect_keys_from_operand(base, keys);
+        }
+        ConditionOperand::BinOp { left, right, .. } => {
+            collect_keys_from_operand(left, keys);
+            collect_keys_from_operand(right, keys);
+        }
         ConditionOperand::Literal(_) | ConditionOperand::Idx(_) => {}
     }
 }
@@ -178,6 +184,12 @@ pub(crate) fn collect_keys_from_segments(segments: &[Segment], keys: &mut HashSe
                 }
             }
             Segment::Panic(segs) => collect_keys_from_segments(segs, keys),
+            Segment::Assert {
+                condition, message, ..
+            } => {
+                collect_keys_from_condition(condition, keys);
+                collect_keys_from_segments(message, keys);
+            }
             Segment::Include(inc) => {
                 record_raw_expr_keys(inc.path.as_ref(), keys);
                 for (_, op) in &inc.compiled_with_vars {

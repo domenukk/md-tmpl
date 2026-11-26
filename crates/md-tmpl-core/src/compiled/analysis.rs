@@ -83,7 +83,7 @@ fn collect_labels_inner(segments: &[Segment], labels: &mut HashSet<String>) {
                 }
                 collect_labels_inner(else_body, labels);
             }
-            Segment::Panic(body) => {
+            Segment::Panic(body) | Segment::Assert { message: body, .. } => {
                 collect_labels_inner(body, labels);
             }
             _ => {}
@@ -169,6 +169,12 @@ fn collect_refs_inner(
             }
             Segment::Panic(segments) => {
                 collect_refs_inner(segments, vars, loop_bindings);
+            }
+            Segment::Assert {
+                condition, message, ..
+            } => {
+                extract_condition_variables(condition, vars, loop_bindings);
+                collect_refs_inner(message, vars, loop_bindings);
             }
         }
     }
@@ -403,15 +409,18 @@ fn parse_unary_expr(s: &str) -> Result<Condition, TemplateError> {
         return Ok(Condition::Not(Box::new(inner)));
     }
 
-    // Parenthesised group: `(expr)`
+    // Parenthesised group: `(expr)` — distinguish whole-expression grouping like
+    // `(a > 0 && b > 0)` from an arithmetic LHS like `(a + b) > 0` where `)` closes
+    // before the end of `s`.
     if s.starts_with(crate::consts::PAREN_OPEN) {
         if let Some(inner) = strip_balanced_parens(s) {
             return parse_or_expr(inner);
         }
-        // `(` without matching `)` — produce clear error.
-        return Err(TemplateError::syntax(alloc::format!(
-            "unclosed '(' in condition: '{s}' — missing matching ')'"
-        )));
+        if !has_balanced_parens(s) {
+            return Err(TemplateError::syntax(alloc::format!(
+                "unclosed '(' in condition: '{s}' — missing matching ')'"
+            )));
+        }
     }
 
     parse_primary(s)
@@ -549,7 +558,7 @@ fn split_top_level<'a>(s: &'a str, delim: &str) -> Result<Vec<&'a str>, Template
     Ok(parts)
 }
 
-/// Strip balanced outer parentheses from `s` if they match.
+/// Strip balanced outer parentheses from `s` if they match (skipping quoted strings).
 ///
 /// Returns `Some(inner)` if `s` starts with `(` and the matching `)` is the
 /// last character. Returns `None` otherwise.
@@ -559,22 +568,80 @@ fn strip_balanced_parens(s: &str) -> Option<&str> {
     }
     let bytes = s.as_bytes();
     let mut depth: u32 = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            crate::consts::PAREN_OPEN_BYTE => depth += 1,
-            crate::consts::PAREN_CLOSE_BYTE => {
-                depth -= 1;
-                if depth == 0 {
-                    if i == bytes.len() - 1 {
-                        return Some(&s[1..i]);
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                    } else {
+                        i += 1;
                     }
-                    return None; // `)` is not at the end
+                }
+                if i < bytes.len() {
+                    i += 1;
                 }
             }
-            _ => {}
+            crate::consts::PAREN_OPEN_BYTE => {
+                depth += 1;
+                i += 1;
+            }
+            crate::consts::PAREN_CLOSE_BYTE => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return if i == bytes.len() - 1 {
+                        Some(&s[1..i])
+                    } else {
+                        None
+                    };
+                }
+                i += 1;
+            }
+            _ => i += 1,
         }
     }
     None
+}
+
+/// Returns `true` if every `(` in `s` (outside quoted strings) has a matching `)`.
+fn has_balanced_parens(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            crate::consts::PAREN_OPEN_BYTE => {
+                depth += 1;
+                i += 1;
+            }
+            crate::consts::PAREN_CLOSE_BYTE => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    depth == 0
 }
 
 /// Find a top-level occurrence of `op` in `s` (not inside parens or string
@@ -663,8 +730,12 @@ fn extract_operand_variables(
             let mut loop_bindings_clone = loop_bindings.clone();
             collect_refs_inner(segments, vars, &mut loop_bindings_clone);
         }
-        ConditionOperand::Filtered { base, .. } => {
+        ConditionOperand::Filtered { base, .. } | ConditionOperand::Neg(base) => {
             extract_operand_variables(base, vars, loop_bindings);
+        }
+        ConditionOperand::BinOp { left, right, .. } => {
+            extract_operand_variables(left, vars, loop_bindings);
+            extract_operand_variables(right, vars, loop_bindings);
         }
         ConditionOperand::Path { path, .. }
         | ConditionOperand::Len(path)

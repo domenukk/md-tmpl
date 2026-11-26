@@ -143,19 +143,22 @@ Output includes `Params`, item interfaces, enum unions, `CONSTANTS`, and `DEFAUL
 
 ### Type Mapping
 
-| Frontmatter Type            | TypeScript Type                                                                                                                   |
-| :-------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- |
-| `str`                       | `string` (untrusted by default: strips invisible/bidi chars, neutralizes control tokens & closing-tag breakouts on interpolation) |
-| `trusted str`               | `string` (trusted: emitted verbatim without sanitization)                                                                         |
-| `int`                       | `number`                                                                                                                          |
-| `float`                     | `number`                                                                                                                          |
-| `bool`                      | `boolean`                                                                                                                         |
-| `list(field = type, ...)`   | `readonly GeneratedItem[]`                                                                                                        |
-| `list(type)`                | `readonly T[]` (e.g. `readonly string[]`)                                                                                         |
-| `struct(field = type, ...)` | `GeneratedInterface`                                                                                                              |
-| `enum(Variant, ...)`        | Union type (`Variant1 \| Variant2_Struct`)                                                                                        |
-| `option(type)`              | `T \| null` (`T \| undefined` is also accepted)                                                                                   |
-| `tmpl(...)`                 | `ITemplate \| TmplValue` (callable template reference)                                                                            |
+| Frontmatter Type                   | TypeScript Type                                                                                                                   |
+| :--------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- |
+| `str`                              | `string` (untrusted by default: strips invisible/bidi chars, neutralizes control tokens & closing-tag breakouts on interpolation) |
+| `trusted str`                      | `string` (trusted: emitted verbatim without sanitization)                                                                         |
+| `int`                              | `number`                                                                                                                          |
+| `int(lo..=hi)` / `int(lo..hi)`     | `number` (range-checked at runtime)                                                                                               |
+| `int enum(8, 16, ...)`             | `8 \| 16 \| ...` (numeric literal union, domain-checked at runtime)                                                               |
+| `float`                            | `number`                                                                                                                          |
+| `float(lo..=hi)` / `float(lo..hi)` | `number` (finite & range-checked at runtime)                                                                                      |
+| `bool`                             | `boolean`                                                                                                                         |
+| `list(field = type, ...)`          | `readonly GeneratedItem[]`                                                                                                        |
+| `list(type)`                       | `readonly T[]` (e.g. `readonly string[]`)                                                                                         |
+| `struct(field = type, ...)`        | `GeneratedInterface`                                                                                                              |
+| `enum(Variant, ...)`               | Union type (`Variant1 \| Variant2_Struct`)                                                                                        |
+| `option(type)`                     | `T \| null` (`T \| undefined` is also accepted)                                                                                   |
+| `tmpl(...)`                        | `ITemplate \| TmplValue` (callable template reference)                                                                            |
 
 ## Enum Dispatch
 
@@ -370,9 +373,13 @@ tmpl.defaults()                      // → { count: 5 }
 tmpl.consts()                        // → { MAX_RETRIES: 3 }
 tmpl.frontmatter                     // parsed frontmatter
 tmpl.setMaxIncludeDepth(depth)
+tmpl.testMatrixLen()                 // number of frontmatter test-matrix points
+tmpl.renderTestPoint(index)          // render the index-th verified test point
 tmpl.validateDeclarationsAgainst(expected)
 tmpl.validateAgainstTemplate(expected)
 ```
+
+Typed runtime errors include `TemplateSyntaxError`, `MissingParamsError`, `TypeMismatchError`, `ExtraParamsError`, `UndefinedVariableError`, `UnknownFilterError`, `IncludeNotFoundError`, `DeclarationsMutatedError`, `TemplatePanicError`, `AssertionFailedError` (`condition`, `assertionMessage`), and `TemplateArithmeticError`.
 
 ### TypedTemplate\<P\>
 
@@ -499,7 +506,7 @@ just bench-ts-compare   # vs Handlebars & Mustache
 ## Testing
 
 ```bash
-just test-ts    # 2,045 tests
+just test-ts    # 2,151 tests
 just lint-ts    # strict type-check with tsc
 just fmt-ts     # format with prettier
 ```

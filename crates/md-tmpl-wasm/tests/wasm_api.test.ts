@@ -89,7 +89,10 @@ params:
 Hello {{ used }}!`;
     // Should NOT throw
     const t = WasmTemplate.fromSourceAllowingUnused(source);
-    assert.equal(t.render({ used: "world", unused: "ignored" }), "Hello world!");
+    assert.equal(
+      t.render({ used: "world", unused: "ignored" }),
+      "Hello world!",
+    );
   });
 
   it("strict mode (fromSource) rejects unused params", () => {
@@ -198,8 +201,14 @@ params:
 Hello {{ name }}!`;
     const t = WasmTemplate.fromSource(source);
     const body = t.body();
-    assert.ok(!body.includes(`---`), "Body should not contain frontmatter delimiters");
-    assert.ok(!body.includes("params:"), "Body should not contain frontmatter content");
+    assert.ok(
+      !body.includes(`---`),
+      "Body should not contain frontmatter delimiters",
+    );
+    assert.ok(
+      !body.includes("params:"),
+      "Body should not contain frontmatter content",
+    );
     assert.ok(
       body.includes("Hello {{ name }}!"),
       "Body should contain the template body",
@@ -275,9 +284,18 @@ params:
     const decls = t.declarations();
     assert.equal(decls.length, 3);
     // Check the type strings exist
-    assert.ok(decls[0][1].includes("list"), `Expected list type, got: ${decls[0][1]}`);
-    assert.ok(decls[1][1].includes("struct"), `Expected struct type, got: ${decls[1][1]}`);
-    assert.ok(decls[2][1].includes("enum"), `Expected enum type, got: ${decls[2][1]}`);
+    assert.ok(
+      decls[0][1].includes("list"),
+      `Expected list type, got: ${decls[0][1]}`,
+    );
+    assert.ok(
+      decls[1][1].includes("struct"),
+      `Expected struct type, got: ${decls[1][1]}`,
+    );
+    assert.ok(
+      decls[2][1].includes("enum"),
+      `Expected enum type, got: ${decls[2][1]}`,
+    );
   });
 });
 

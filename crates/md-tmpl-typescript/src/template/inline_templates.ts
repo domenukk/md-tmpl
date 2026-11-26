@@ -80,6 +80,7 @@ function bindInlineIncludes(
         }
         break;
       case NODE_PANIC:
+      case "assert":
         bindInlineIncludes(node.body, inlineTmpls, activeStack);
         break;
       case NODE_INCLUDE:

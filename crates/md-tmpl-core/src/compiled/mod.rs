@@ -5,12 +5,14 @@
 //! per render call.
 
 pub(crate) mod analysis;
+mod assert_tag;
 mod block_scan;
 mod blockquote;
 pub(crate) mod heading_check;
 pub(crate) mod include_sanitize;
 mod inline;
 mod match_compile;
+pub(crate) mod reachability;
 pub mod render;
 pub(crate) mod sanitize_pass;
 pub(crate) mod type_check;
@@ -26,6 +28,7 @@ use alloc::{
 
 // Re-export submodule items used by the rest of the crate.
 pub use analysis::{collect_referenced_params, collect_unquoted_case_labels};
+use assert_tag::compile_assert;
 pub use include_sanitize::{
     DeclaredSanitize, IncludeContextMemo, IncludeSanitizeContext, apply_include_context,
     check_untrusted_include_paths, declared_sanitize,
@@ -153,6 +156,16 @@ pub enum Segment {
     Comment(Vec<Cow<'static, str>>),
     /// `{% panic(...) %}` — aborts template rendering with an error message.
     Panic(Vec<Segment>),
+    /// `{% assert COND : "message {{ expr }}" %}` — fails rendering with
+    /// [`TemplateError::AssertionFailed`] when `condition` evaluates to `false`.
+    Assert {
+        /// Pre-compiled boolean condition.
+        condition: Condition,
+        /// Original trimmed condition text (for diagnostics).
+        raw_condition: Cow<'static, str>,
+        /// Pre-compiled interpolated diagnostic message segments.
+        message: Vec<Segment>,
+    },
 }
 
 /// Pre-compiled condition for `{% if %}` blocks.
@@ -875,6 +888,11 @@ fn compile_statement<'a>(
                 .unwrap_or("")
         };
         compile_panic(panic_arg, after_tag)
+    } else if stmt.starts_with(crate::consts::TAG_ASSERT_PAREN)
+        || stmt.starts_with(crate::consts::TAG_ASSERT_PREFIX)
+        || stmt == crate::consts::KW_ASSERT
+    {
+        compile_assert(stmt, after_tag)
     } else if stmt == KW_ELSE
         || stmt.starts_with(TAG_ELIF_PREFIX)
         || stmt == CLOSE_IF

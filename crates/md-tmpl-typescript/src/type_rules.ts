@@ -20,7 +20,10 @@ import {
   TYPE_BOOL,
   TYPE_ENUM,
   TYPE_FLOAT,
+  TYPE_FLOAT_RANGE,
   TYPE_INT,
+  TYPE_INT_ENUM,
+  TYPE_INT_RANGE,
   TYPE_LIST,
   TYPE_OPTION,
   TYPE_SCALAR_LIST,
@@ -88,6 +91,19 @@ export function formatVarType(ty: VarType): string {
     case TYPE_INT:
     case TYPE_FLOAT:
       return ty.kind;
+    case TYPE_INT_RANGE:
+      return `int(${String(ty.min)}${ty.inclusiveMax ? "..=" : ".."}${String(ty.max)})`;
+    case TYPE_INT_ENUM:
+      return `int enum(${ty.values.map(String).join(", ")})`;
+    case TYPE_FLOAT_RANGE: {
+      const fmtF = (v: number): string => {
+        const s = String(v);
+        return s.includes(".") || s.includes("e") || s.includes("E")
+          ? s
+          : `${s}.0`;
+      };
+      return `float(${fmtF(ty.min)}${ty.inclusiveMax ? "..=" : ".."}${fmtF(ty.max)})`;
+    }
     case TYPE_LIST:
       return `${TYPE_LIST}(${formatFields(ty.fields)})`;
     case TYPE_SCALAR_LIST:
@@ -225,7 +241,10 @@ function resolveField(ty: VarType, field: string): FieldResult {
       };
     case TYPE_STR:
     case TYPE_INT:
+    case "int_range":
+    case "int_enum":
     case TYPE_FLOAT:
+    case "float_range":
     case TYPE_BOOL:
     case TYPE_TMPL:
       return {
@@ -389,6 +408,218 @@ const BUILTINS_BY_NAME: ReadonlyMap<string, Builtin> = new Map(
   Object.values(Builtin).map((builtin) => [builtin, builtin]),
 );
 
+type ArithOperator = "+" | "-" | "*" | "/" | "%";
+
+interface SplitArith {
+  readonly left: string;
+  readonly op: ArithOperator;
+  readonly right: string;
+}
+
+const INT_LITERAL_RE = /^-?\d+$/;
+const FLOAT_LITERAL_RE = /^-?(?:\d+\.\d+(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)$/;
+const NUMERIC_LITERAL_RE = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+function isIntLike(ty: VarType): boolean {
+  return (
+    ty.kind === TYPE_INT ||
+    ty.kind === TYPE_INT_RANGE ||
+    ty.kind === TYPE_INT_ENUM
+  );
+}
+
+function isFloatLike(ty: VarType): boolean {
+  return ty.kind === TYPE_FLOAT || ty.kind === TYPE_FLOAT_RANGE;
+}
+
+function isNumericType(ty: VarType): boolean {
+  return isIntLike(ty) || isFloatLike(ty);
+}
+
+function isIdentOrDigitCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function isDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function stripBalancedParens(expr: string): string {
+  let s = expr.trim();
+  while (
+    s.length >= 2 &&
+    s.charCodeAt(0) === 40 &&
+    s.charCodeAt(s.length - 1) === 41
+  ) {
+    let depth = 0;
+    let quoteCode = 0;
+    let closesAtEnd = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (quoteCode !== 0) {
+        if (c === quoteCode && s.charCodeAt(i - 1) !== 92) quoteCode = 0;
+        continue;
+      }
+      if (c === 34 || c === 39) {
+        quoteCode = c;
+      } else if (c === 40) {
+        depth++;
+      } else if (c === 41) {
+        depth--;
+        if (depth === 0) {
+          closesAtEnd = i === s.length - 1;
+          break;
+        }
+      }
+    }
+    if (!closesAtEnd) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function splitTopLevelArithOp(expr: string): SplitArith | undefined {
+  const s = stripBalancedParens(expr);
+  let depth = 0;
+  let quoteCode = 0;
+  let addSubIdx = -1;
+  let addSubOp: "+" | "-" | undefined;
+  let mulDivIdx = -1;
+  let mulDivOp: "*" | "/" | "%" | undefined;
+  let prevNonWsCode = 0;
+
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (quoteCode !== 0) {
+      if (c === quoteCode && s.charCodeAt(i - 1) !== 92) quoteCode = 0;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      quoteCode = c;
+      prevNonWsCode = c;
+      continue;
+    }
+    if (c === 40) {
+      depth++;
+      prevNonWsCode = c;
+      continue;
+    }
+    if (c === 41) {
+      depth--;
+      prevNonWsCode = c;
+      continue;
+    }
+    if (depth === 0) {
+      if (c === 43 /* '+' */ || c === 45 /* '-' */) {
+        const isExponent =
+          i >= 2 &&
+          (s.charCodeAt(i - 1) === 101 || s.charCodeAt(i - 1) === 69) &&
+          isDigitCode(s.charCodeAt(i - 2)) &&
+          i + 1 < s.length &&
+          isDigitCode(s.charCodeAt(i + 1));
+        if (!isExponent) {
+          const isUnary =
+            prevNonWsCode === 0 ||
+            prevNonWsCode === 43 ||
+            prevNonWsCode === 45 ||
+            prevNonWsCode === 42 ||
+            prevNonWsCode === 47 ||
+            prevNonWsCode === 37 ||
+            prevNonWsCode === 40;
+          const isKebab =
+            c === 45 &&
+            i > 0 &&
+            i + 1 < s.length &&
+            isIdentOrDigitCode(s.charCodeAt(i - 1)) &&
+            (isIdentOrDigitCode(s.charCodeAt(i + 1)) ||
+              s.charCodeAt(i + 1) === 45);
+          if (!isUnary && !isKebab) {
+            addSubIdx = i;
+            addSubOp = c === 43 ? "+" : "-";
+          }
+        }
+      } else if (
+        c === 42 /* '*' */ ||
+        c === 47 /* '/' */ ||
+        c === 37 /* '%' */
+      ) {
+        mulDivIdx = i;
+        mulDivOp = c === 42 ? "*" : c === 47 ? "/" : "%";
+      }
+    }
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) {
+      prevNonWsCode = c;
+    }
+  }
+
+  const idx = addSubIdx !== -1 ? addSubIdx : mulDivIdx;
+  const op = addSubIdx !== -1 ? addSubOp : mulDivOp;
+  if (idx === -1 || op === undefined) return undefined;
+  const left = s.slice(0, idx).trim();
+  const right = s.slice(idx + 1).trim();
+  if (left.length === 0 || right.length === 0) return undefined;
+  return { left, op, right };
+}
+
+function unwrapUnaryNeg(expr: string): string | undefined {
+  const s = stripBalancedParens(expr);
+  if (!s.startsWith("-") || NUMERIC_LITERAL_RE.test(s)) return undefined;
+  const inner = s.slice(1).trim();
+  return inner.length > 0 ? inner : undefined;
+}
+
+function resolveArithOperandType(
+  expr: string,
+  env: TypeEnv,
+): VarType | undefined {
+  const s = stripBalancedParens(expr);
+  const bin = splitTopLevelArithOp(s);
+  if (bin !== undefined) {
+    const l = resolveArithOperandType(bin.left, env);
+    const r = resolveArithOperandType(bin.right, env);
+    if (l === undefined || r === undefined) return undefined;
+    if (isFloatLike(l) || isFloatLike(r)) return { kind: TYPE_FLOAT };
+    if (isIntLike(l) && isIntLike(r)) return { kind: TYPE_INT };
+    return undefined;
+  }
+  const neg = unwrapUnaryNeg(s);
+  if (neg !== undefined) {
+    const inner = resolveArithOperandType(neg, env);
+    if (inner === undefined) return undefined;
+    if (isIntLike(inner)) return { kind: TYPE_INT };
+    if (isFloatLike(inner)) return { kind: TYPE_FLOAT };
+    return inner;
+  }
+  if (INT_LITERAL_RE.test(s)) return { kind: TYPE_INT };
+  if (FLOAT_LITERAL_RE.test(s)) return { kind: TYPE_FLOAT };
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) ||
+      (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    return { kind: TYPE_STR };
+  }
+  if (s === LIT_TRUE || s === LIT_FALSE) return { kind: TYPE_BOOL };
+  const call = BUILTIN_CALL_RE.exec(s);
+  if (call !== null) {
+    const fn = call[1];
+    if (fn === Builtin.Len) return { kind: TYPE_INT };
+    if (fn === Builtin.Kind || fn === Builtin.UnsafeTrust) {
+      return { kind: TYPE_STR };
+    }
+    if (fn === Builtin.Has) return { kind: TYPE_BOOL };
+  }
+  if (/^idx\(\s*[A-Za-z_][A-Za-z0-9_-]*\s*\)$/.test(s)) {
+    return { kind: TYPE_INT };
+  }
+  return resolvedType(s, env);
+}
+
 /**
  * Combined single-pass check + type resolution for `{{ expr }}`, `{% for %}`,
  * `{% match %}`, and bare truthiness conditions.
@@ -409,19 +640,22 @@ export function resolveExprWithCheck(
         : expr;
     const firstCode = trimmed.charCodeAt(0);
     if (
-      firstCode === 34 /* '"' */ ||
-      firstCode === 39 /* "'" */ ||
-      (firstCode >= 48 && firstCode <= 57) ||
-      firstCode === 45 /* '-' */
+      (firstCode === 34 /* '"' */ ||
+        firstCode === 39 /* "'" */ ||
+        (firstCode >= 48 && firstCode <= 57) ||
+        firstCode === 45) /* '-' */ &&
+      splitTopLevelArithOp(trimmed) === undefined &&
+      unwrapUnaryNeg(trimmed) === undefined
     ) {
       return undefined;
     }
     if (!trimmed.includes("(")) {
       const dotIdx = trimmed.indexOf(DOT);
       if (dotIdx === -1) {
-        return env.lookupRoot(trimmed);
-      }
-      if (
+        if (isAsciiIdentSlice(trimmed, 0, trimmed.length, false)) {
+          return env.lookupRoot(trimmed);
+        }
+      } else if (
         dotIdx > 0 &&
         !trimmed.includes(DOT, dotIdx + 1) &&
         isAsciiIdentSlice(trimmed, 0, dotIdx, false) &&
@@ -452,10 +686,45 @@ export function resolveExprWithCheck(
 }
 
 /**
- * Type error for an operand: a field-access error on a dotted path, or an
- * argument-type error for `len()` / `kind()` / `has()` / `kinds()`.
+ * Type error for an operand: arithmetic operand types, a field-access error on
+ * a dotted path, or an argument-type error for `len()` / `kind()` / `has()` / `kinds()`.
  */
 export function operandError(expr: string, env: TypeEnv): string | undefined {
+  const bin = splitTopLevelArithOp(expr);
+  if (bin !== undefined) {
+    const leftErr = operandError(bin.left, env);
+    if (leftErr !== undefined) return leftErr;
+    const rightErr = operandError(bin.right, env);
+    if (rightErr !== undefined) return rightErr;
+    const lTy = resolveArithOperandType(bin.left, env);
+    const rTy = resolveArithOperandType(bin.right, env);
+    if (lTy !== undefined && !isNumericType(lTy)) {
+      return `arithmetic operator '${bin.op}' requires numeric left operand, got ${formatVarType(lTy)}`;
+    }
+    if (rTy !== undefined && !isNumericType(rTy)) {
+      return `arithmetic operator '${bin.op}' requires numeric right operand, got ${formatVarType(rTy)}`;
+    }
+    if (
+      bin.op === "%" &&
+      ((lTy !== undefined && isFloatLike(lTy)) ||
+        (rTy !== undefined && isFloatLike(rTy)))
+    ) {
+      return "modulo '%' is only valid on integers, not floats";
+    }
+    return undefined;
+  }
+
+  const negInner = unwrapUnaryNeg(expr);
+  if (negInner !== undefined) {
+    const innerErr = operandError(negInner, env);
+    if (innerErr !== undefined) return innerErr;
+    const innerTy = resolveArithOperandType(negInner, env);
+    if (innerTy !== undefined && !isNumericType(innerTy)) {
+      return `unary '-' requires int or float, got ${formatVarType(innerTy)} on '${negInner}'`;
+    }
+    return undefined;
+  }
+
   const parts = expr.includes("|") ? splitPipes(expr) : [expr];
   const operand = (parts[0] ?? "").trim();
   const filterStrs = parts.slice(1);

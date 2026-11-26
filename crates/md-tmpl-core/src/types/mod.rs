@@ -18,8 +18,14 @@ pub enum VarType {
     Bool,
     /// `int` — expects an integer value.
     Int,
+    /// `int(lo..=hi)` or `int(lo..hi)` — expects an integer within validated bounds.
+    IntRange(tmpl_core::constraint::IntRange),
+    /// `int enum(v1, v2, ...)` — expects one of a closed set of distinct integers.
+    IntEnum(Vec<i64>),
     /// `float` — expects a floating-point value.
     Float,
+    /// `float(lo..=hi)` or `float(lo..hi)` — expects a finite float within validated bounds.
+    FloatRange(tmpl_core::constraint::FloatRange),
     /// `list(field = type, ...)` — required fields per item.
     List(Vec<VarDecl>),
     /// `struct(field = type, ...)` — required fields.
@@ -31,6 +37,21 @@ pub enum VarType {
     /// `option(T)` — syntactic sugar for `enum(Some(val = T), None)`.
     /// Accepts `Value::None` or the inner `T` type directly.
     Option(Box<VarType>),
+}
+
+/// Exact IEEE-754 check whether integer `n` lies inside `FloatRange` without lossy casts.
+fn int_in_float_range(n: i64, range: tmpl_core::constraint::FloatRange) -> bool {
+    use core::cmp::Ordering;
+    let ge_min = matches!(
+        crate::compiled::render::cmp_int_float(n, range.min),
+        Some(Ordering::Greater | Ordering::Equal)
+    );
+    let le_max = match crate::compiled::render::cmp_int_float(n, range.max) {
+        Some(Ordering::Less) => true,
+        Some(Ordering::Equal) => range.inclusive_max,
+        _ => false,
+    };
+    ge_min && le_max
 }
 
 /// Write a comma-separated `name = type` field list.
@@ -54,7 +75,19 @@ impl fmt::Display for VarType {
             Self::Str => f.write_str(crate::consts::TYPE_STR),
             Self::Bool => f.write_str(crate::consts::TYPE_BOOL),
             Self::Int => f.write_str(crate::consts::TYPE_INT),
+            Self::IntRange(range) => write!(f, "{}{range})", crate::consts::TYPE_INT_PREFIX),
+            Self::IntEnum(values) => {
+                f.write_str(crate::consts::TYPE_INT_ENUM_PREFIX)?;
+                for (i, v) in values.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                f.write_str(")")
+            }
             Self::Float => f.write_str(crate::consts::TYPE_FLOAT),
+            Self::FloatRange(range) => write!(f, "{}{range})", crate::consts::TYPE_FLOAT_PREFIX),
             Self::List(fields) => {
                 f.write_str(crate::consts::TYPE_LIST_PREFIX)?;
                 fmt_fields(fields, f)?;
@@ -100,10 +133,34 @@ impl VarType {
     #[must_use]
     pub fn is_displayable(&self) -> bool {
         match self {
-            Self::Str | Self::Int | Self::Float | Self::Bool => true,
+            Self::Str
+            | Self::Int
+            | Self::IntRange(_)
+            | Self::IntEnum(_)
+            | Self::Float
+            | Self::FloatRange(_)
+            | Self::Bool => true,
             Self::Enum(variants) => variants.iter().all(|v| v.fields.is_empty()),
             Self::List(_) | Self::Struct(_) | Self::Tmpl(_) | Self::Option(_) => false,
         }
+    }
+
+    /// Returns `true` if this type is an integer (`int`, `int(lo..=hi)`, or `int enum(...)`).
+    #[must_use]
+    pub const fn is_int_like(&self) -> bool {
+        matches!(self, Self::Int | Self::IntRange(_) | Self::IntEnum(_))
+    }
+
+    /// Returns `true` if this type is a float (`float` or `float(lo..=hi)`).
+    #[must_use]
+    pub const fn is_float_like(&self) -> bool {
+        matches!(self, Self::Float | Self::FloatRange(_))
+    }
+
+    /// Returns `true` if this type is numeric (`int`-like or `float`-like).
+    #[must_use]
+    pub const fn is_numeric(&self) -> bool {
+        self.is_int_like() || self.is_float_like()
     }
 
     /// Returns `true` if `value` is compatible with this declared type.
@@ -153,9 +210,16 @@ impl VarType {
             Self::Str => matches!(value, Value::Str(_)),
             Self::Bool => matches!(value, Value::Bool(_)),
             Self::Int => matches!(value, Value::Int(_)),
+            Self::IntRange(range) => matches!(value, Value::Int(n) if range.contains(*n)),
+            Self::IntEnum(values) => matches!(value, Value::Int(n) if values.contains(n)),
             // Accept Int as Float (lossless widening) — important for
             // JS/JSON backends where 5.0 is indistinguishable from 5.
             Self::Float => matches!(value, Value::Float(_) | Value::Int(_)),
+            Self::FloatRange(range) => match value {
+                Value::Float(f) => range.contains(*f),
+                Value::Int(n) => int_in_float_range(*n, *range),
+                _ => false,
+            },
             Self::List(fields) => Self::check_fast_list(fields, value),
             Self::Struct(fields) => Self::check_fast_struct(fields, value),
             Self::Enum(variants) => Self::check_fast_enum(variants, value),
@@ -294,6 +358,26 @@ impl VarType {
                     Err(TypeCheckError::new(path, crate::consts::TYPE_INT, value))
                 }
             }
+            Self::IntRange(range) => match value {
+                Value::Int(n) if range.contains(*n) => Ok(()),
+                Value::Int(n) => Err(TypeCheckError {
+                    path,
+                    expected: self.to_string(),
+                    actual: format!("int({n})"),
+                    actual_value: n.to_string(),
+                }),
+                _ => Err(TypeCheckError::new(path, &self.to_string(), value)),
+            },
+            Self::IntEnum(values) => match value {
+                Value::Int(n) if values.contains(n) => Ok(()),
+                Value::Int(n) => Err(TypeCheckError {
+                    path,
+                    expected: self.to_string(),
+                    actual: format!("int({n})"),
+                    actual_value: n.to_string(),
+                }),
+                _ => Err(TypeCheckError::new(path, &self.to_string(), value)),
+            },
             Self::Float => {
                 // Accept Int as Float (lossless widening) — important for
                 // JS/JSON backends where 5.0 is indistinguishable from 5.
@@ -303,6 +387,23 @@ impl VarType {
                     Err(TypeCheckError::new(path, crate::consts::TYPE_FLOAT, value))
                 }
             }
+            Self::FloatRange(range) => match value {
+                Value::Float(f) if range.contains(*f) => Ok(()),
+                Value::Int(n) if int_in_float_range(*n, *range) => Ok(()),
+                Value::Float(f) => Err(TypeCheckError {
+                    path,
+                    expected: self.to_string(),
+                    actual: format!("float({f})"),
+                    actual_value: f.to_string(),
+                }),
+                Value::Int(n) => Err(TypeCheckError {
+                    path,
+                    expected: self.to_string(),
+                    actual: format!("int({n})"),
+                    actual_value: n.to_string(),
+                }),
+                _ => Err(TypeCheckError::new(path, &self.to_string(), value)),
+            },
             Self::List(fields) => Self::check_list(fields, value, path),
             Self::Struct(fields) => Self::check_dict(fields, value, path),
             Self::Enum(variants) => Self::check_enum(variants, value, path),
@@ -655,7 +756,32 @@ impl VarType {
             Self::Enum(variants) => variants
                 .iter()
                 .any(|v| v.fields.iter().any(|d| d.var_type.contains_option())),
-            Self::Str | Self::Bool | Self::Int | Self::Float => false,
+            Self::Str
+            | Self::Bool
+            | Self::Int
+            | Self::IntRange(_)
+            | Self::IntEnum(_)
+            | Self::Float
+            | Self::FloatRange(_) => false,
+        }
+    }
+
+    pub(crate) fn contains_float(&self) -> bool {
+        match self {
+            Self::Float | Self::FloatRange(_) => true,
+            Self::Option(inner) => inner.contains_float(),
+            Self::List(fields) | Self::Struct(fields) => {
+                fields.iter().any(|d| d.var_type.contains_float())
+            }
+            Self::Enum(variants) => variants
+                .iter()
+                .any(|v| v.fields.iter().any(|d| d.var_type.contains_float())),
+            Self::Str
+            | Self::Bool
+            | Self::Int
+            | Self::IntRange(_)
+            | Self::IntEnum(_)
+            | Self::Tmpl(_) => false,
         }
     }
 
@@ -728,7 +854,13 @@ impl VarType {
 
         match self {
             Self::Str => format_str_spec(sanitize.get(prefix)),
-            Self::Bool | Self::Int | Self::Float | Self::Tmpl(_) => self.to_string(),
+            Self::Bool
+            | Self::Int
+            | Self::IntRange(_)
+            | Self::IntEnum(_)
+            | Self::Float
+            | Self::FloatRange(_)
+            | Self::Tmpl(_) => self.to_string(),
             Self::List(fields) => alloc::format!(
                 "{}{})",
                 crate::consts::TYPE_LIST_PREFIX,

@@ -93,6 +93,7 @@ import {
   NODE_INCLUDE,
   NODE_TMPL,
   NODE_PANIC,
+  NODE_ASSERT,
 } from "./consts.js";
 import type { CompiledDirectCondition } from "./direct_renderer/condition.js";
 import type { CompiledDirectExpr } from "./direct_renderer/expr.js";
@@ -206,6 +207,15 @@ export type Node =
       kind: typeof NODE_PANIC;
       body: Node[];
       loc?: SourceLocation;
+    }
+  | {
+      kind: typeof NODE_ASSERT;
+      condition: string;
+      body: Node[];
+      loc?: SourceLocation;
+      pos?: number;
+      lineMap?: LineMapSource;
+      _compiled?: CompiledDirectCondition;
     };
 
 export interface IfBranch {
@@ -279,6 +289,12 @@ export function cloneNodes(nodes: readonly Node[]): Node[] {
       case NODE_PANIC:
         return {
           ...node,
+          body: cloneNodes(node.body),
+        };
+      case NODE_ASSERT:
+        return {
+          ...node,
+          _compiled: undefined,
           body: cloneNodes(node.body),
         };
       case NODE_INCLUDE:

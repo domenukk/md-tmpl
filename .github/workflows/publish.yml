@@ -19,7 +19,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # Core must be published first (macros depends on it).
+      # Shared zero-dependency foundation must be published first.
+      - name: Publish tmpl-core
+        run: cargo publish -p tmpl-core --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+      - name: Wait for index (tmpl-core)
+        run: sleep 30
+
+      # Core must be published next (macros depends on it).
       - name: Publish md-tmpl-core
         run: cargo publish -p md-tmpl-core --no-verify
         env:

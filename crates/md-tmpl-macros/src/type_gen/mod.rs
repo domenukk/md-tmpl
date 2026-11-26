@@ -1,6 +1,7 @@
 //! Type generation for frontmatter `types:` aliases and `params:` sub-types.
 
 pub(crate) mod enum_gen;
+pub(crate) mod int_enum_gen;
 
 pub(crate) use enum_gen::{
     deduplicate_variant_idents, generate_toplevel_enum, string_to_variant_ident, typed_enum_codegen,
@@ -8,11 +9,9 @@ pub(crate) use enum_gen::{
 use quote::{format_ident, quote};
 
 use crate::{
+    builder_gen::{BuilderFieldSpec, generate_builder_tokens},
     crate_path,
-    struct_gen::{
-        SetterFn, builder_field_attrs, struct_derive_attrs, var_type_to_rust,
-        var_type_to_rust_with_alias,
-    },
+    struct_gen::{SetterFn, struct_derive_attrs, var_type_to_rust, var_type_to_rust_with_alias},
 };
 
 /// Check whether any field in `decls` (recursively) contains a `tmpl()` type.
@@ -46,8 +45,12 @@ fn var_type_has_tmpl(vt: &md_tmpl_core::VarType) -> bool {
 pub(crate) fn var_type_is_eq_and_hash(vt: &md_tmpl_core::VarType) -> bool {
     use md_tmpl_core::VarType;
     match vt {
-        VarType::Str | VarType::Int | VarType::Bool => true,
-        VarType::Float | VarType::Tmpl(_) => false,
+        VarType::Str
+        | VarType::Int
+        | VarType::IntRange(_)
+        | VarType::IntEnum(_)
+        | VarType::Bool => true,
+        VarType::Float | VarType::FloatRange(_) | VarType::Tmpl(_) => false,
         VarType::Option(inner) => var_type_is_eq_and_hash(inner),
         VarType::Enum(_) if vt.is_option() => {
             vt.option_inner_type().is_some_and(var_type_is_eq_and_hash)
@@ -81,6 +84,7 @@ pub(crate) fn typed_list_codegen(
     let item_struct_name = format_ident!("{parent_struct}{capitalized}Item");
 
     let mut item_fields = Vec::new();
+    let mut builder_fields = Vec::new();
     let mut item_set_stmts = Vec::new();
     let mut dummy_subs = Vec::new();
     let target_subs = if alias_override.is_some() {
@@ -89,16 +93,16 @@ pub(crate) fn typed_list_codegen(
         &mut *sub_structs
     };
 
+    let item_parent = format!("{parent_struct}{capitalized}Item");
     for inner_decl in inner_fields {
         let inner_field = crate::make_ident(&inner_decl.name);
         let inner_name_str = &inner_decl.name;
         let (inner_type, inner_set) = var_type_to_rust(
             &inner_decl.var_type,
-            &format!("{parent_struct}{capitalized}Item"),
+            &item_parent,
             &inner_decl.name,
             target_subs,
         );
-        let inner_builder_attrs = builder_field_attrs(&inner_decl.var_type);
         let inner_rename_attr = crate::serde_rename_attr(&inner_decl.name);
         let inner_vis = crate::field_vis(&inner_decl.name);
         let inner_doc = format!(
@@ -108,8 +112,15 @@ pub(crate) fn typed_list_codegen(
         item_fields.push(quote! {
             #[doc = #inner_doc]
             #inner_rename_attr
-            #inner_builder_attrs
             #inner_vis #inner_field: #inner_type
+        });
+        builder_fields.push(BuilderFieldSpec {
+            raw_name: &inner_decl.name,
+            ident: inner_field.clone(),
+            var_type: &inner_decl.var_type,
+            rust_type: inner_type,
+            default_value: inner_decl.default_value.as_ref(),
+            parent_struct: &item_parent,
         });
         item_set_stmts.push(inner_set(quote! { item.#inner_field }, inner_name_str));
     }
@@ -124,12 +135,14 @@ pub(crate) fn typed_list_codegen(
             contains_tmpl_field(inner_fields),
             fields_are_eq_and_hash(inner_fields),
         );
+        let builder_tokens = generate_builder_tokens(&item_struct_name, &builder_fields);
         sub_structs.push(quote! {
             /// Auto-generated sub-struct for list items.
             #derive_attrs
             pub struct #item_struct_name {
                 #(#item_fields),*
             }
+            #builder_tokens
         });
     }
 
@@ -166,6 +179,7 @@ pub(crate) fn typed_dict_codegen(
     let dict_struct_name = format_ident!("{parent_struct}{capitalized}");
 
     let mut dict_fields = Vec::new();
+    let mut builder_fields = Vec::new();
     let mut dict_set_stmts = Vec::new();
     let mut dummy_subs = Vec::new();
     let target_subs = if alias_override.is_some() {
@@ -174,16 +188,16 @@ pub(crate) fn typed_dict_codegen(
         &mut *sub_structs
     };
 
+    let dict_parent = format!("{parent_struct}{capitalized}");
     for inner_decl in inner_fields {
         let inner_field = crate::make_ident(&inner_decl.name);
         let inner_name_str = &inner_decl.name;
         let (inner_type, inner_set) = var_type_to_rust(
             &inner_decl.var_type,
-            &format!("{parent_struct}{capitalized}"),
+            &dict_parent,
             &inner_decl.name,
             target_subs,
         );
-        let inner_builder_attrs = builder_field_attrs(&inner_decl.var_type);
         let inner_rename_attr = crate::serde_rename_attr(&inner_decl.name);
         let inner_vis = crate::field_vis(&inner_decl.name);
         let inner_doc = format!(
@@ -193,8 +207,15 @@ pub(crate) fn typed_dict_codegen(
         dict_fields.push(quote! {
             #[doc = #inner_doc]
             #inner_rename_attr
-            #inner_builder_attrs
             #inner_vis #inner_field: #inner_type
+        });
+        builder_fields.push(BuilderFieldSpec {
+            raw_name: &inner_decl.name,
+            ident: inner_field.clone(),
+            var_type: &inner_decl.var_type,
+            rust_type: inner_type,
+            default_value: inner_decl.default_value.as_ref(),
+            parent_struct: &dict_parent,
         });
         dict_set_stmts.push(inner_set(quote! { val.#inner_field }, inner_name_str));
     }
@@ -209,12 +230,14 @@ pub(crate) fn typed_dict_codegen(
             contains_tmpl_field(inner_fields),
             fields_are_eq_and_hash(inner_fields),
         );
+        let builder_tokens = generate_builder_tokens(&dict_struct_name, &builder_fields);
         sub_structs.push(quote! {
             /// Auto-generated sub-struct for dict fields.
             #derive_attrs
             pub struct #dict_struct_name {
                 #(#dict_fields),*
             }
+            #builder_tokens
         });
     }
 
@@ -311,6 +334,9 @@ pub(crate) fn generate_type_alias_tokens(
             md_tmpl_core::VarType::Enum(variants) => {
                 tokens.push(generate_toplevel_enum(name, variants));
             }
+            md_tmpl_core::VarType::IntEnum(values) => {
+                tokens.push(int_enum_gen::generate_toplevel_int_enum(name, values));
+            }
             md_tmpl_core::VarType::List(fields) => {
                 tokens.push(generate_toplevel_list_item(name, fields));
             }
@@ -334,30 +360,35 @@ pub(crate) fn generate_toplevel_list_item(
     }
     let clean_name = name.replace('-', "_");
     let item_ident = format_ident!("{}Item", clean_name);
+    let item_parent = format!("{clean_name}Item");
     let mut sub_types = Vec::new();
     let mut item_fields = Vec::new();
+    let mut builder_fields = Vec::new();
 
     for decl in fields {
         let field_ident = crate::make_ident(&decl.name);
-        let (field_type, _) = var_type_to_rust(
-            &decl.var_type,
-            &format!("{clean_name}Item"),
-            &decl.name,
-            &mut sub_types,
-        );
-        let builder_attrs = builder_field_attrs(&decl.var_type);
+        let (field_type, _) =
+            var_type_to_rust(&decl.var_type, &item_parent, &decl.name, &mut sub_types);
         let rename_attr = crate::serde_rename_attr(&decl.name);
         let field_doc = format!("List item field `{}` (`{}`).", decl.name, decl.var_type);
         item_fields.push(quote! {
             #[doc = #field_doc]
             #rename_attr
-            #builder_attrs
             pub #field_ident: #field_type
+        });
+        builder_fields.push(BuilderFieldSpec {
+            raw_name: &decl.name,
+            ident: field_ident,
+            var_type: &decl.var_type,
+            rust_type: field_type,
+            default_value: decl.default_value.as_ref(),
+            parent_struct: &item_parent,
         });
     }
 
     let derive_attrs =
         struct_derive_attrs(contains_tmpl_field(fields), fields_are_eq_and_hash(fields));
+    let builder_tokens = generate_builder_tokens(&item_ident, &builder_fields);
     let doc = format!("Item type for list alias `{name}` from template `types:` block.");
 
     quote! {
@@ -368,6 +399,7 @@ pub(crate) fn generate_toplevel_list_item(
         pub struct #item_ident {
             #(#item_fields),*
         }
+        #builder_tokens
     }
 }
 
@@ -383,25 +415,33 @@ pub(crate) fn generate_toplevel_dict(
     let dict_ident = crate::make_ident(name);
     let mut sub_types = Vec::new();
     let mut dict_fields = Vec::new();
+    let mut builder_fields = Vec::new();
 
     for decl in fields {
         let field_ident = crate::make_ident(&decl.name);
         let (field_type, _) =
             var_type_to_rust(&decl.var_type, &clean_name, &decl.name, &mut sub_types);
-        let builder_attrs = builder_field_attrs(&decl.var_type);
         let rename_attr = crate::serde_rename_attr(&decl.name);
         let vis = crate::field_vis(&decl.name);
         let field_doc = format!("Struct field `{}` (`{}`).", decl.name, decl.var_type);
         dict_fields.push(quote! {
             #[doc = #field_doc]
             #rename_attr
-            #builder_attrs
             #vis #field_ident: #field_type
+        });
+        builder_fields.push(BuilderFieldSpec {
+            raw_name: &decl.name,
+            ident: field_ident,
+            var_type: &decl.var_type,
+            rust_type: field_type,
+            default_value: decl.default_value.as_ref(),
+            parent_struct: &clean_name,
         });
     }
 
     let derive_attrs =
         struct_derive_attrs(contains_tmpl_field(fields), fields_are_eq_and_hash(fields));
+    let builder_tokens = generate_builder_tokens(&dict_ident, &builder_fields);
     let doc = format!("Struct alias `{name}` from template `types:` block.");
 
     quote! {
@@ -412,6 +452,7 @@ pub(crate) fn generate_toplevel_dict(
         pub struct #dict_ident {
             #(#dict_fields),*
         }
+        #builder_tokens
     }
 }
 

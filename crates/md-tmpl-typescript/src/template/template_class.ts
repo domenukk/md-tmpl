@@ -12,12 +12,15 @@
  */
 
 import { Context } from "../context.js";
+import { normalizeLineEndings } from "../consts.js";
 import {
   DeclarationsMutatedError,
   ExtraParamsError,
   MissingParamsError,
   TemplateError,
+  TemplateSyntaxError,
 } from "../errors.js";
+import { checkReachability } from "../reachability.js";
 import {
   type Frontmatter,
   type VarType,
@@ -40,13 +43,8 @@ import {
   type DeclaredSanitize,
   declaredSanitize,
 } from "../include_sanitize.js";
-import {
-  type Node,
-  type RenderOptions,
-  Scope as ScopeImpl,
-  parseBody,
-  renderNodes,
-} from "../parser.js";
+import { type Node, Scope as ScopeImpl, parseBody } from "../parser.js";
+import { type RenderOptions, renderNodes } from "../renderer.js";
 import {
   type TmplRef,
   type TmplValue,
@@ -79,7 +77,7 @@ import {
 } from "./types.js";
 import { getFs, getPath, hashString } from "./utils.js";
 import { jsToValue } from "./conversion.js";
-import { collectOptionPaths } from "./option_paths.js";
+import { collectFloatVarNames, collectOptionPaths } from "./option_paths.js";
 import { typeCheckValue } from "./type_check.js";
 import {
   injectEnumTypeConstants,
@@ -164,6 +162,7 @@ export class Template implements ITemplate, TmplRef {
   private readonly paramChecks: readonly CompiledParamCheck[];
   private _compiledDeclarations: readonly CompiledDeclaration[] | undefined;
   private readonly directScope: DirectScope;
+  private readonly floatVars: ReadonlySet<string>;
   private canDirectValidateRender: boolean;
   private _maxIncludeDepth = 16;
   /** Optional reference to the TemplateCache that loaded this template. */
@@ -275,11 +274,13 @@ export class Template implements ITemplate, TmplRef {
         )
       : EMPTY_INLINE_TEMPLATES;
     this.paramChecks = buildParamChecks(fm.params, fm.typeAliases);
+    this.floatVars = collectFloatVarNames(fm);
     this.directScope = new DirectScope(
       EMPTY_PARAMS,
       this.constJsValues,
       this.defaultValues,
       this.declaredNames,
+      this.floatVars,
     );
     this.canDirectValidateRender = false;
   }
@@ -370,6 +371,7 @@ export class Template implements ITemplate, TmplRef {
       this.fm.sanitizeNotice,
     );
     checkUntrustedIncludePaths(this.nodes);
+    checkReachability(this.nodes, this.fm);
     this.canDirectValidateRender = canUseDirectValidatedRender(
       this.nodes,
       this.optionParams,
@@ -377,7 +379,56 @@ export class Template implements ITemplate, TmplRef {
     if (this.canDirectValidateRender) {
       precompileDirectNodes(this.nodes);
     }
+    this.verifyTestMatrix();
     return this;
+  }
+
+  private getMergedTestPoints(): readonly (readonly (readonly [
+    string,
+    Value,
+  ])[])[] {
+    const defaults = this.fm.testDefaults ?? [];
+    const matrix = this.fm.testMatrix ?? [];
+    if (defaults.length === 0 && matrix.length === 0) return [];
+    if (matrix.length === 0) return [defaults];
+    return matrix.map((row) => {
+      const merged = new Map<string, Value>(defaults);
+      for (const [k, v] of row) merged.set(k, v);
+      return [...merged.entries()];
+    });
+  }
+
+  /** Number of compile-time verified `test-matrix:` / `test-defaults:` points. */
+  testMatrixLen(): number {
+    return this.getMergedTestPoints().length;
+  }
+
+  /** Render the `index`-th verification point declared in frontmatter. */
+  renderTestPoint(index: number): string {
+    const points = this.getMergedTestPoints();
+    const point = points[index];
+    if (point === undefined) {
+      throw new TemplateSyntaxError(
+        `test matrix index ${String(index)} out of bounds (template declares ${String(points.length)} test point(s))`,
+      );
+    }
+    const paramsObj: Record<string, unknown> = {};
+    for (const [k, v] of point) paramsObj[k] = valueToJs(v);
+    return this.render(paramsObj);
+  }
+
+  private verifyTestMatrix(): void {
+    const len = this.testMatrixLen();
+    for (let i = 0; i < len; i++) {
+      try {
+        this.renderTestPoint(i);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new TemplateSyntaxError(
+          `test-matrix[${String(i)}] failed: ${msg}`,
+        );
+      }
+    }
   }
 
   // ── Static constructors ──────────────────────────────────────────────
@@ -391,7 +442,8 @@ export class Template implements ITemplate, TmplRef {
    *
    * @throws {TemplateSyntaxError} If the source contains syntax errors.
    */
-  static fromSource(source: string): Template {
+  static fromSource(rawSource: string): Template {
+    const source = normalizeLineEndings(rawSource);
     const [fm, body] = parseFrontmatter(source);
     const resolvedFm =
       fm.env.length > 0 ? resolveEnvDeclarations(fm, EMPTY_PARAMS) : fm;
@@ -421,9 +473,10 @@ export class Template implements ITemplate, TmplRef {
    * @throws {TemplateSyntaxError} If an env var value fails type checking.
    */
   static fromSourceWithOptions(
-    source: string,
+    rawSource: string,
     options: CompileOptions,
   ): Template {
+    const source = normalizeLineEndings(rawSource);
     const baseDir = options.baseDir;
     const envValues = options.env ?? EMPTY_PARAMS;
     const allowUnused = options.allowUnused ?? false;
@@ -501,14 +554,15 @@ export class Template implements ITemplate, TmplRef {
    * @throws {TemplateSyntaxError} If an env var is missing without a default.
    */
   static fromFileWithEnv(filePath: string, options?: CompileOptions): Template {
-    let source: string;
+    let rawSource: string;
     try {
-      source = getFs().readFileSync(filePath, "utf-8");
+      rawSource = getFs().readFileSync(filePath, "utf-8");
     } catch (err) {
       throw new TemplateError(
         `failed to load template: ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    const source = normalizeLineEndings(rawSource);
     const absPath = getPath().resolve(filePath);
     const baseDir = getPath().dirname(absPath);
     const [fm, body] = parseFrontmatter(source);
@@ -646,6 +700,9 @@ params:
       this.defaultValues,
       this.constJsValues,
       this.getDirectOptionsFast(),
+      undefined,
+      undefined,
+      this.floatVars,
     );
   }
 

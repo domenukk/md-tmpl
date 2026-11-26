@@ -28,6 +28,7 @@ use crate::{
 /// block) while still joining every entry onto its section's logical line
 /// instead of orphaning entries after the first blank onto a stray line that
 /// no section prefix matches.
+#[cfg(test)]
 pub(crate) fn join_continuation_lines(block: &str) -> Vec<String> {
     let mut logical: Vec<String> = Vec::new();
     for raw in block.lines() {
@@ -65,99 +66,123 @@ pub(crate) fn join_continuation_lines(block: &str) -> Vec<String> {
     logical
 }
 
+/// Non-printable unit separator inserted between block-list items by
+/// [`join_frontmatter_sections`] so spaced subtraction (`A - 2`) or strings
+/// containing `" - "` never falsely split list items.
+pub(crate) const BLOCK_ITEM_SEP: char = '\x1f';
+
+fn is_list_section_header(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with(crate::consts::FM_PARAMS_PREFIX)
+        || trimmed.starts_with("options:")
+        || trimmed.starts_with(crate::consts::FM_CONSTS_PREFIX)
+        || trimmed.starts_with(crate::consts::FM_ENV_PREFIX)
+        || trimmed.starts_with(crate::consts::FM_TYPES_PREFIX)
+        || trimmed.starts_with(crate::consts::FM_IMPORTS_PREFIX)
+        || trimmed.starts_with(crate::consts::FM_TEST_DEFAULTS_PREFIX)
+        || trimmed.starts_with(crate::consts::FM_TEST_MATRIX_PREFIX)
+}
+
+/// Like [`join_continuation_lines`], but preserves exact block-list item boundaries
+/// with [`BLOCK_ITEM_SEP`] inside list sections so expressions like `A - 2` or
+/// strings containing `" - "` are never split apart.
+pub(crate) fn join_frontmatter_sections(block: &str) -> Vec<String> {
+    let mut logical: Vec<String> = Vec::new();
+    for raw in block.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with(crate::consts::FM_COMMENT_PREFIX) {
+            continue;
+        }
+        let cleaned: Option<String> = match trimmed.strip_prefix(crate::consts::LIST_ITEM_PREFIX) {
+            Some(scalar) => {
+                let kept = strip_list_item_comment(scalar.trim_start());
+                if kept.is_empty() {
+                    continue;
+                }
+                Some(alloc::format!("{}{kept}", crate::consts::LIST_ITEM_PREFIX))
+            }
+            None => None,
+        };
+        if raw.starts_with(' ') || raw.starts_with('\t') {
+            if let Some(prev) = logical.last_mut() {
+                if cleaned.is_some() && is_list_section_header(prev) {
+                    prev.push(BLOCK_ITEM_SEP);
+                } else {
+                    prev.push(' ');
+                }
+                prev.push_str(cleaned.as_deref().unwrap_or(trimmed));
+            } else {
+                logical.push(cleaned.unwrap_or_else(|| raw.to_string()));
+            }
+        } else {
+            logical.push(cleaned.unwrap_or_else(|| raw.to_string()));
+        }
+    }
+    logical
+}
+
+/// Split a frontmatter list section value (inline `[...]` or block `- ...`) into individual items
+/// without ever splitting on `" - "` inside expressions or quoted strings.
+pub(crate) fn split_section_items(raw: &str) -> Vec<String> {
+    let rest = raw.trim();
+    if rest.is_empty() {
+        return Vec::new();
+    }
+    // Inline YAML flow sequence `[...]` — always split at depth-0 commas, never on `" - "`.
+    if let Some(inner) = rest
+        .strip_prefix(crate::consts::BRACKET_OPEN)
+        .and_then(|s| s.strip_suffix(crate::consts::BRACKET_CLOSE))
+    {
+        return split_at_depth_zero(inner)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+    }
+    // Block list joined by `join_frontmatter_sections` using `BLOCK_ITEM_SEP`.
+    if rest.contains(BLOCK_ITEM_SEP) {
+        let mut result = Vec::new();
+        for part in rest.split(BLOCK_ITEM_SEP) {
+            let trimmed = part.trim();
+            let item = trimmed
+                .strip_prefix(crate::consts::LIST_ITEM_PREFIX)
+                .or_else(|| trimmed.strip_prefix(crate::consts::TRIM_MARKER))
+                .unwrap_or(trimmed)
+                .trim();
+            if !item.is_empty() {
+                result.push(item.to_string());
+            }
+        }
+        return result;
+    }
+    // Direct unit-test callers that pass a flat `- a - b` string.
+    if rest.starts_with(crate::consts::LIST_ITEM_PREFIX)
+        || rest.contains(crate::consts::LIST_BLOCK_SEP)
+    {
+        let mut result = Vec::new();
+        for part in rest.split(crate::consts::LIST_BLOCK_SEP) {
+            let trimmed = part.trim();
+            let item = trimmed
+                .strip_prefix(crate::consts::LIST_ITEM_PREFIX)
+                .or_else(|| trimmed.strip_prefix(crate::consts::TRIM_MARKER))
+                .unwrap_or(trimmed)
+                .trim();
+            if !item.is_empty() {
+                result.push(item.to_string());
+            }
+        }
+        return result;
+    }
+    split_at_depth_zero(rest)
+        .into_iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// Strip a YAML-consistent inline `#` comment from a block list-item scalar.
 ///
-/// `scalar` is the text following the `- ` block-sequence marker. Matches real
-/// YAML plain-scalar comment semantics: a `#` that begins the scalar or is
-/// preceded by whitespace starts a comment running to end of line.
-///
-/// A scalar wholly wrapped in a YAML quote (`"..."` / `'...'`) protects any `#`
-/// inside the quotes — only a `#` appearing after the closing quote is treated
-/// as a comment. This is intentionally NOT md-tmpl-string-aware: the `"` inside
-/// an unquoted (plain) scalar such as `x = str := "a # b"` are ordinary
-/// characters, so ` #` still starts a comment, mirroring real YAML.
-///
-/// The returned slice has trailing whitespace trimmed when a comment was
-/// removed.
+/// Delegates to [`tmpl_core::yaml::strip_list_item_comment`].
 pub(crate) fn strip_list_item_comment(scalar: &str) -> &str {
-    match scalar.chars().next() {
-        Some(crate::consts::QUOTE_DOUBLE) => {
-            match closing_double_quote_end(scalar) {
-                Some(end) => match find_yaml_comment(&scalar[end..], false) {
-                    Some(pos) => scalar[..end + pos].trim_end(),
-                    None => scalar,
-                },
-                // Unterminated quote — leave untouched; downstream reports it.
-                None => scalar,
-            }
-        }
-        Some(crate::consts::QUOTE_SINGLE) => match closing_single_quote_end(scalar) {
-            Some(end) => match find_yaml_comment(&scalar[end..], false) {
-                Some(pos) => scalar[..end + pos].trim_end(),
-                None => scalar,
-            },
-            None => scalar,
-        },
-        _ => match find_yaml_comment(scalar, true) {
-            Some(pos) => scalar[..pos].trim_end(),
-            None => scalar,
-        },
-    }
-}
-
-/// Find the byte index of a `#` that begins a YAML comment.
-///
-/// A `#` starts a comment when preceded by ASCII whitespace, or — when
-/// `start_is_comment` is `true` — when it is the first character of the string.
-fn find_yaml_comment(s: &str, start_is_comment: bool) -> Option<usize> {
-    let mut prev: Option<char> = None;
-    for (i, c) in s.char_indices() {
-        if c == crate::consts::FM_COMMENT_PREFIX {
-            let is_comment = match prev {
-                None => start_is_comment,
-                Some(p) => p == ' ' || p == '\t',
-            };
-            if is_comment {
-                return Some(i);
-            }
-        }
-        prev = Some(c);
-    }
-    None
-}
-
-/// Return the byte index just past the closing `"` of a YAML double-quoted
-/// scalar that starts at index 0, honoring `\`-escapes. Returns `None` if the
-/// quote is never closed.
-fn closing_double_quote_end(s: &str) -> Option<usize> {
-    let mut escaped = false;
-    for (i, c) in s.char_indices().skip(1) {
-        if escaped {
-            escaped = false;
-        } else if c == crate::consts::BACKSLASH {
-            escaped = true;
-        } else if c == crate::consts::QUOTE_DOUBLE {
-            return Some(i + c.len_utf8());
-        }
-    }
-    None
-}
-
-/// Return the byte index just past the closing `'` of a YAML single-quoted
-/// scalar that starts at index 0. In YAML single-quoted scalars, `''` is an
-/// escaped literal quote. Returns `None` if the quote is never closed.
-fn closing_single_quote_end(s: &str) -> Option<usize> {
-    let mut it = s.char_indices().skip(1).peekable();
-    while let Some((i, c)) = it.next() {
-        if c == crate::consts::QUOTE_SINGLE {
-            if it.peek().map(|&(_, c2)| c2) == Some(crate::consts::QUOTE_SINGLE) {
-                it.next(); // consume the second quote of an escaped `''`
-                continue;
-            }
-            return Some(i + c.len_utf8());
-        }
-    }
-    None
+    tmpl_core::yaml::strip_list_item_comment(scalar)
 }
 
 /// Map of param name → `(import_stem, imported_type_name)` for params whose
@@ -224,26 +249,7 @@ pub(crate) fn parse_declarations_with_sanitize(
         return Ok((vec![], HashMap::new(), HashMap::new()));
     }
 
-    let inner = rest
-        .strip_prefix(crate::consts::BRACKET_OPEN)
-        .and_then(|s| s.strip_suffix(crate::consts::BRACKET_CLOSE))
-        .unwrap_or(rest);
-
-    let entries = if inner.contains("- ") {
-        let mut result = Vec::new();
-        for part in inner.split(" - ") {
-            let part = part.trim().strip_prefix('-').unwrap_or(part).trim();
-            if !part.is_empty() {
-                result.push(part.to_string());
-            }
-        }
-        result
-    } else {
-        split_at_depth_zero(inner)
-            .into_iter()
-            .map(ToString::to_string)
-            .collect()
-    };
+    let entries = split_section_items(rest);
 
     let mut decls = Vec::new();
     let mut import_refs = ImportedTypeRefs::new();
@@ -285,7 +291,13 @@ pub(crate) fn parse_declarations_with_sanitize(
 /// nominal child sub-structs or sub-enums whose names depend on the parent prefix.
 fn is_flat_field_type(vt: &VarType) -> bool {
     match vt {
-        VarType::Str | VarType::Int | VarType::Float | VarType::Bool | VarType::Tmpl(_) => true,
+        VarType::Str
+        | VarType::Int
+        | VarType::IntRange(_)
+        | VarType::Float
+        | VarType::FloatRange(_)
+        | VarType::Bool
+        | VarType::Tmpl(_) => true,
         VarType::Option(inner) => is_flat_field_type(inner),
         VarType::Enum(_) if vt.is_option() => {
             vt.option_inner_type().is_some_and(is_flat_field_type)
@@ -370,6 +382,7 @@ fn resolve_param_type_ref(
         };
 
     match var_type {
+        VarType::IntEnum(_) => Some((stem_str, base_rust_name)),
         VarType::Enum(variants)
             if !var_type.is_option()
                 && variants
@@ -405,7 +418,7 @@ fn resolve_declaration_default(
     resolved_imports: &HashMap<String, ImportedNamespace>,
 ) -> Result<Option<Value>, TemplateError> {
     let default_value = if let Some(dp) = cleaned_default_part {
-        let default = parse_default_value_full(
+        let default = match parse_default_value_full(
             dp,
             var_type,
             current_consts,
@@ -414,14 +427,27 @@ fn resolve_declaration_default(
         )
         .or_else(|| resolve_const_default(dp, current_consts))
         .or_else(|| resolve_kinds_default(dp, type_aliases, resolved_imports))
-        .ok_or_else(|| {
-            if let Some(msg) = qualified_variant_default_error(dp, var_type) {
-                return TemplateError::syntax(format!("declaration '{name}': {msg}"));
-            }
-            TemplateError::syntax(format!(
-                "invalid default value '{dp}' for declaration '{name}' (strings must be quoted)"
-            ))
-        })?;
+        {
+            Some(v) => v,
+            None => match eval_const_default_expr(dp, var_type, current_consts, type_aliases) {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    if let Some(msg) = qualified_variant_default_error(dp, var_type) {
+                        return Err(TemplateError::syntax(format!(
+                            "declaration '{name}': {msg}"
+                        )));
+                    }
+                    return Err(TemplateError::syntax(format!(
+                        "invalid default value '{dp}' for declaration '{name}' (strings must be quoted)"
+                    )));
+                }
+                Err(expr_err) => {
+                    return Err(TemplateError::syntax(format!(
+                        "declaration '{name}': invalid constant expression '{dp}': {expr_err}"
+                    )));
+                }
+            },
+        };
         current_consts.insert(name.to_string(), default.clone());
         Some(default)
     } else {
@@ -435,11 +461,11 @@ fn resolve_declaration_default(
     }
 
     if let Some(ref default) = default_value
-        && !var_type.matches(default)
+        && let Err(err) = var_type.check(default)
     {
         let label = if is_constant { "constant" } else { "param" };
         return Err(TemplateError::syntax(format!(
-            "{label} '{name}': value has type '{}' but declared type is '{var_type}'",
+            "{label} '{name}': value has type '{}' but declared type is '{var_type}' ({err})",
             default.type_name()
         )));
     }
@@ -716,8 +742,10 @@ pub fn parse_type_annotation(
         return Ok(ty.clone());
     }
 
-    // Check dotted import paths: `stem.TypeName`.
-    if let Some(dot_pos) = s.find(crate::consts::PATH_SEP) {
+    // Check dotted import paths: `stem.TypeName` (skip when `(` is present, e.g. `int(0..=10)`).
+    if !s.contains(crate::consts::PAREN_OPEN)
+        && let Some(dot_pos) = s.find(crate::consts::PATH_SEP)
+    {
         let stem = &s[..dot_pos];
         let type_name = &s[dot_pos + 1..];
         if let Some(ns) = resolved_imports.get(stem) {
@@ -755,6 +783,28 @@ pub fn parse_type_annotation(
         Ok(VarType::Int)
     } else if s == TYPE_FLOAT {
         Ok(VarType::Float)
+    } else if let Some(rest) = s.strip_prefix(TYPE_INT)
+        && rest.starts_with(char::is_whitespace)
+        && let Some(enum_body) = rest
+            .trim_start()
+            .strip_prefix(tmpl_core::constraint::ENUM_OPEN)
+    {
+        let Some(inner) = enum_body.strip_suffix(tmpl_core::constraint::DOMAIN_CLOSE) else {
+            return Err(format!("malformed int enum type: '{s}'"));
+        };
+        tmpl_core::constraint::parse_int_enum(inner).map(VarType::IntEnum)
+    } else if starts_with_compound_type(s, TYPE_INT) {
+        let rest = s.strip_prefix(TYPE_INT).unwrap_or("").trim();
+        let Some(inner) = strip_type_brackets(rest) else {
+            return Err(format!("malformed int range type: '{s}'"));
+        };
+        tmpl_core::constraint::parse_int_range(inner).map(VarType::IntRange)
+    } else if starts_with_compound_type(s, TYPE_FLOAT) {
+        let rest = s.strip_prefix(TYPE_FLOAT).unwrap_or("").trim();
+        let Some(inner) = strip_type_brackets(rest) else {
+            return Err(format!("malformed float range type: '{s}'"));
+        };
+        tmpl_core::constraint::parse_float_range(inner).map(VarType::FloatRange)
     } else if starts_with_compound_type(s, TYPE_LIST) {
         parse_compound_type_list(s, type_aliases, resolved_imports)
     } else if starts_with_compound_type(s, TYPE_STRUCT) {

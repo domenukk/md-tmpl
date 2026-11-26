@@ -97,3 +97,58 @@ params:
 		t.Errorf("got Kind=%q Path=%q Expected=%q Actual=%q", te.Kind, te.Path, te.Expected, te.Actual)
 	}
 }
+
+func TestTypedAssertionArithmeticAndTestMatrix(t *testing.T) {
+	tmpl, err := FromSource(`---
+params:
+  - x = int(1..=10)
+  - denom = int
+
+test-defaults:
+  - denom = 2
+
+test-matrix:
+  - { x = 4 }
+  - { x = 8, denom = 4 }
+---
+> {% assert x / denom >= 2 : "ratio too small for {{ x }}/{{ denom }}" %}
+
+{{ x }}:{{ denom }}`)
+	if err != nil {
+		t.Fatalf("FromSource: %v", err)
+	}
+	defer tmpl.Close()
+
+	if got := tmpl.TestMatrixLen(); got != 2 {
+		t.Fatalf("TestMatrixLen = %d, want 2", got)
+	}
+	p0, err := tmpl.RenderTestPoint(0)
+	if err != nil || p0 != "4:2" {
+		t.Fatalf("RenderTestPoint(0) = (%q, %v), want (\"4:2\", nil)", p0, err)
+	}
+	p1, err := tmpl.RenderTestPoint(1)
+	if err != nil || p1 != "8:4" {
+		t.Fatalf("RenderTestPoint(1) = (%q, %v), want (\"8:4\", nil)", p1, err)
+	}
+	if _, err := tmpl.RenderTestPoint(2); err == nil {
+		t.Fatalf("expected out-of-range test point error")
+	}
+
+	_, err = tmpl.RenderMap(map[string]any{"x": 2, "denom": 2})
+	if !errors.Is(err, ErrAssertionFailed) {
+		t.Fatalf("expected ErrAssertionFailed, got %v", err)
+	}
+	te := asTemplateError(t, err)
+	if te.Kind != KindAssertionFailed || te.Condition != "x / denom >= 2" || te.AssertionMessage != "ratio too small for 2/2" {
+		t.Errorf("got Kind=%q Cond=%q Msg=%q", te.Kind, te.Condition, te.AssertionMessage)
+	}
+
+	_, err = tmpl.RenderMap(map[string]any{"x": 4, "denom": 0})
+	if !errors.Is(err, ErrArithmeticError) {
+		t.Fatalf("expected ErrArithmeticError, got %v", err)
+	}
+	te = asTemplateError(t, err)
+	if te.Kind != KindArithmeticError {
+		t.Errorf("got Kind=%q, want %q", te.Kind, KindArithmeticError)
+	}
+}
