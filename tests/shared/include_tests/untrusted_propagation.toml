@@ -864,3 +864,25 @@ params:
   - t = str
 ---
 [{{ t }}]'''
+
+[[tests]]
+name = "file_include_in_loop_retains_disjoint_enclosing_tags_across_passes"
+description = "Fixed-point loop passes with an unclosed trailing attribute quote swap `<outer>` for `<inner>` on pass 2; monotonic union must retain both closing tags"
+parent_template = '''
+---
+params:
+  - items = list(str)
+---
+<wrap>{% for x in items %}<outer>">{% include [child](./child.tmpl.md) with val = x %}</outer><inner a="{% /for %}"></inner></wrap>'''
+expected_output = '<wrap><outer>">&lt;/outer&gt;&lt;/inner&gt;</outer><inner a=""></inner></wrap>'
+
+[tests.params]
+items = ["</outer></inner>"]
+
+[tests.files]
+"child.tmpl.md" = '''
+---
+params:
+  - val = str
+---
+{{ val }}'''
